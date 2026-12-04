@@ -50,7 +50,7 @@ async function enTest(): Promise<number> {
 
 async function enDeploiement(): Promise<number> {
   const id = await enTest();
-  for (const s of app.service.lire(id).scenarios) app.service.marquerScenario(id, s.id, true);
+  for (const s of app.service.lire(id).scenarios) app.service.noterScenario(id, s.id, { resultat: 'reussi' });
   await agir(app, id, 'deployer-prod', { confirmation: true });
   return id;
 }

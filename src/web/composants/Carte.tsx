@@ -1,5 +1,6 @@
 import type { ControlesDev, EtapesDeploiement, EtatControle, Ticket } from '../../domaine/types';
 import { actionsDisponibles } from '../../domaine/machine-etats';
+import { compterResultats, type CompteRecette } from '../../domaine/recette';
 import { formaterHeure, formaterJour, pluriel } from '../format';
 import { IconeAlerte, IconeCercle, IconeCoche, IconeCroix, IconePersonne, IconeRotation } from './Icones';
 
@@ -17,6 +18,8 @@ interface Props {
   /** Titre du ticket dont le test exploratoire a trouvé ce bug, s'il est encore là. */
   trouveSur: string | null;
   demanderDeploiement: () => void;
+  /** Ouvre la confirmation du renvoi en dev, après une recette en échec. */
+  demanderRenvoi: () => void;
   relancer: () => void;
   glissee: boolean;
   commencerGlisser: () => void;
@@ -187,7 +190,7 @@ function Corps(props: Props) {
       );
 
     case 'test': {
-      const faits = ticket.scenarios.filter((s) => s.fait).length;
+      const compte = compterResultats(ticket.scenarios);
       const total = ticket.scenarios.length;
       return (
         <>
@@ -196,14 +199,17 @@ function Corps(props: Props) {
             Préprod à jour
           </p>
           <div className="progression">
-            <span className="normal">
-              {pluriel(total, 'scénario')} à réaliser, {faits === 0 ? 'aucun encore fait' : `${faits} déjà ${faits > 1 ? 'faits' : 'fait'}`}.
-            </span>
-            <Segments total={total} pleins={faits} valide libelle={`${faits} ${faits > 1 ? 'scénarios' : 'scénario'} sur ${total} ${faits > 1 ? 'réalisés' : 'réalisé'}`} />
+            <span className="normal">{resumeRecette(compte)}</span>
+            <Recette total={total} reussis={compte.reussis} echoues={compte.echoues} />
           </div>
           <button type="button" className="bouton bouton-contour" onClick={() => props.ouvrir('scenarios')}>
             Ouvrir les scénarios
           </button>
+          {actions.includes('RENVOYER_EN_DEV') && (
+            <button type="button" className="bouton bouton-contour" disabled={occupe} onClick={props.demanderRenvoi}>
+              Renvoyer en dev
+            </button>
+          )}
           <button type="button" className="bouton bouton-ambre" disabled={occupe} onClick={props.demanderDeploiement}>
             Déployer en prod
           </button>
@@ -307,6 +313,26 @@ function Iterations({ ticket }: { ticket: Ticket }) {
     <div className="progression">
       <span>{libelle}</span>
       <Segments total={ticket.iterationMax} pleins={actuelle} libelle={libelle} />
+    </div>
+  );
+}
+
+/** Réussis, échoués et à tester, en toutes lettres : la couleur ne porte jamais seule l'information. */
+export function resumeRecette({ reussis, echoues, aTester }: CompteRecette): string {
+  const morceaux = [
+    `${reussis} ${reussis > 1 ? 'réussis' : 'réussi'}`,
+    `${echoues} ${echoues > 1 ? 'échoués' : 'échoué'}`,
+    `${aTester} à tester`,
+  ];
+  return `${morceaux.join(', ')}.`;
+}
+
+function Recette({ total, reussis, echoues }: { total: number; reussis: number; echoues: number }) {
+  return (
+    <div role="img" aria-label={`${reussis} réussis, ${echoues} échoués sur ${total}`} className="segments recette">
+      {Array.from({ length: total }, (_, i) => (
+        <div key={i} className={i < reussis ? 'plein' : i < reussis + echoues ? 'echoue' : undefined} />
+      ))}
     </div>
   );
 }

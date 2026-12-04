@@ -2,6 +2,7 @@ import type { ZodType } from 'zod';
 import { commentaireSaisieSchema, commentairesATransmettre, detailJournalAjout, detailJournalTransmission, relanceParCommentaires } from '../domaine/commentaires';
 import { correctionDesignSchema, correctionSpecSchema, detailJournalDesign, detailJournalSpec, refusCorrection } from '../domaine/correction-manuelle';
 import { estModifiable, estSupprimable, transition } from '../domaine/machine-etats';
+import { brouillonQaSchema, retourRecette, saisieResultatSchema } from '../domaine/recette';
 import type { Acteur, Commentaire, Effet, Evenement, Nature, Ticket } from '../domaine/types';
 import type { Depots, SaisieTicket } from './base/depots';
 import type { Diffuseur } from './diffuseur';
@@ -25,6 +26,8 @@ const MESSAGE_CORRECTION_TROP_LONGUE = 'La spec et le design réunis sont trop l
 /** Commentaires en attente, sous la forme où ils partent dans la charge de la session. */
 const enAttente = (commentaires: Commentaire[]) =>
   commentaires.filter((c) => c.prisEnCompteLe === null).map(({ sujet, texte, creeLe }) => ({ sujet, texte, le: creeLe }));
+
+const LIBELLES_RESULTAT = { a_tester: 'à tester', reussi: 'réussi', echoue: 'échoué' } as const;
 
 export type Horloge = () => string;
 export const horlogeSysteme: Horloge = () => new Date().toISOString();
@@ -121,16 +124,29 @@ export class ServiceTickets {
     this.diffuseur.publier({ type: 'ticket_supprime', id });
   }
 
-  marquerScenario(id: number, ordre: number, fait: boolean): Ticket {
+  /**
+   * Résultat d'un scénario pendant la recette, avec une observation facultative.
+   * Ce n'est pas une transition : la colonne ne change pas. Seul un changement de résultat va au journal.
+   */
+  noterScenario(id: number, ordre: number, corps: unknown): Ticket {
     const ticket = this.lire(id);
-    if (ticket.colonne !== 'test') throw new ErreurMetier(409, 'NON_MODIFIABLE', 'Les scénarios se cochent pendant la phase de test.');
-    if (!this.depots.tickets.marquerScenario(id, ordre, fait)) throw introuvable('Scénario');
+    if (ticket.colonne !== 'test') throw new ErreurMetier(409, 'NON_MODIFIABLE', 'Les résultats des scénarios se saisissent pendant la phase de test.');
+    const { resultat, observation } = validerCorrection(saisieResultatSchema, corps);
     const scenario = ticket.scenarios.find((s) => s.id === ordre);
-    this.depots.tickets.journaliser(
-      id,
-      [{ type: 'test', detail: `Scénario « ${scenario?.objectif ?? ordre} » marqué ${fait ? 'fait' : 'à faire'}.` }],
-      this.horloge(),
-    );
+    if (!scenario) throw introuvable('Scénario');
+    const journal = scenario.resultat === resultat ? [] : [{ type: 'test' as const, detail: `Scénario « ${scenario.objectif} » : ${LIBELLES_RESULTAT[resultat]}.` }];
+    this.depots.tickets.noterScenario(id, ordre, resultat, observation, this.horloge(), journal);
+    const misAJour = this.lire(id);
+    this.diffuseur.publier({ type: 'ticket', ticket: misAJour });
+    return misAJour;
+  }
+
+  /** Note libre de la recette, gardée en brouillon jusqu'à la décision (renvoi en dev ou mise en prod). */
+  enregistrerBrouillonQa(id: number, corps: unknown): Ticket {
+    const ticket = this.lire(id);
+    if (ticket.colonne !== 'test') throw new ErreurMetier(409, 'NON_MODIFIABLE', 'La note de recette se saisit pendant la phase de test.');
+    const { note } = validerCorrection(brouillonQaSchema, corps);
+    this.depots.tickets.ecrireBrouillonQa(id, note);
     const misAJour = this.lire(id);
     this.diffuseur.publier({ type: 'ticket', ticket: misAJour });
     return misAJour;
@@ -144,7 +160,7 @@ export class ServiceTickets {
   corrigerSpec(id: number, corps: unknown): Ticket {
     const ticket = this.lirePourCorrection(id);
     const { spec } = validerCorrection(correctionSpecSchema, corps);
-    this.verifierTailleCharge({ spec, design: ticket.design, urlMaquette: ticket.urlMaquette, commentaires: enAttente(ticket.commentaires) }, MESSAGE_CORRECTION_TROP_LONGUE);
+    this.verifierTailleCharge({ spec, design: ticket.design, urlMaquette: ticket.urlMaquette, commentaires: enAttente(ticket.commentaires), retourRecette: retourRecette(ticket) }, MESSAGE_CORRECTION_TROP_LONGUE);
     const version = ticket.specVersion + 1;
     const corrige = this.depots.tickets.corrigerSpec(id, spec, version, this.horloge(), { type: 'spec', detail: detailJournalSpec(version) });
     this.diffuseur.publier({ type: 'ticket', ticket: corrige });
@@ -155,7 +171,7 @@ export class ServiceTickets {
   corrigerDesign(id: number, corps: unknown): Ticket {
     const ticket = this.lirePourCorrection(id);
     const { design, urlMaquette } = validerCorrection(correctionDesignSchema, corps);
-    this.verifierTailleCharge({ spec: ticket.spec, design, urlMaquette, commentaires: enAttente(ticket.commentaires) }, MESSAGE_CORRECTION_TROP_LONGUE);
+    this.verifierTailleCharge({ spec: ticket.spec, design, urlMaquette, commentaires: enAttente(ticket.commentaires), retourRecette: retourRecette(ticket) }, MESSAGE_CORRECTION_TROP_LONGUE);
     const version = ticket.designVersion + 1;
     const corrige = this.depots.tickets.corrigerDesign(id, design, urlMaquette, version, this.horloge(), { type: 'design', detail: detailJournalDesign(version) });
     this.diffuseur.publier({ type: 'ticket', ticket: corrige });
@@ -172,7 +188,7 @@ export class ServiceTickets {
     const maintenant = this.horloge();
     const nouveau: Commentaire = { id: 0, sujet, texte, creeLe: maintenant, prisEnCompteLe: null };
     this.verifierTailleCharge(
-      { spec: ticket.spec, design: ticket.design, urlMaquette: ticket.urlMaquette, commentaires: enAttente([...ticket.commentaires, nouveau]) },
+      { spec: ticket.spec, design: ticket.design, urlMaquette: ticket.urlMaquette, commentaires: enAttente([...ticket.commentaires, nouveau]), retourRecette: retourRecette(ticket) },
       'Les commentaires en attente sont trop longs pour la session Claude. Raccourcis ton commentaire.',
     );
     const commente = this.depots.tickets.ajouterCommentaire(id, sujet, texte, maintenant, { type: 'commentaire', detail: detailJournalAjout(sujet) });
@@ -196,6 +212,7 @@ export class ServiceTickets {
   /** Action déclenchée par l'utilisatrice depuis l'interface. */
   async agir(id: number, evenement: Evenement): Promise<Ticket> {
     const avant = this.lire(id);
+    if (evenement.type === 'RENVOYER_EN_DEV') this.verifierChargeRenvoi(avant);
     const ticket = await this.appliquer(avant, evenement, 'utilisatrice');
     return ticket;
   }
@@ -248,13 +265,14 @@ export class ServiceTickets {
     const resultat = transition(avant, evenement, acteur, { maintenant, preprodOccupeePar });
     if (!resultat.ok) throw new ErreurMetier(409, resultat.code, resultat.message);
 
-    this.depots.tickets.sauver(resultat.ticket, resultat.journal);
-    avantEffets?.(resultat.ticket);
+    this.depots.tickets.sauver(resultat.ticket, resultat.journal, resultat.noteQa);
+    // Une note QA vient d'être enregistrée : on relit le ticket pour qu'elle parte avec lui (historique, retour de recette).
+    let ticket = resultat.noteQa ? this.lire(avant.id) : resultat.ticket;
+    avantEffets?.(ticket);
     if (evenement.type === 'QUOTA_ATTEINT') this.marquerQuotaEpuise(evenement.repriseEstimee);
     if (evenement.type === 'RELANCER' && avant.blocage?.cause === 'quota') this.marquerQuotaRetabli();
-    this.diffuseur.publier({ type: 'ticket', ticket: resultat.ticket });
+    this.diffuseur.publier({ type: 'ticket', ticket });
 
-    let ticket = resultat.ticket;
     for (const effet of resultat.effets) ticket = await this.executer(ticket, effet);
     return ticket;
   }
@@ -329,12 +347,38 @@ export class ServiceTickets {
    * un texte que la session de dev ne pourrait pas recevoir, en gardant de la marge pour le reste de la charge.
    */
   private verifierTailleCharge(
-    textes: { spec: string | null; design: string | null; urlMaquette: string | null; commentaires: unknown[] },
+    textes: { spec: string | null; design: string | null; urlMaquette: string | null; commentaires: unknown[]; retourRecette?: unknown },
     message: string,
   ): void {
     if (JSON.stringify(textes, null, 2).length > TAILLE_MAX_TEXTE - MARGE_CHARGE) {
       throw new ErreurMetier(400, 'TEXTE_TROP_LONG', message);
     }
+  }
+
+  /**
+   * Le retour de recette part avec la spec, le design et les commentaires : on vérifie la taille
+   * avant d'accepter le renvoi, pour ne pas laisser le dev échouer au lancement.
+   */
+  private verifierChargeRenvoi(ticket: Ticket): void {
+    const simule: Ticket = {
+      ...ticket,
+      colonne: 'dev',
+      notesQa: [
+        ...ticket.notesQa,
+        {
+          id: 0,
+          date: '',
+          version: ticket.versionPreprod,
+          note: ticket.brouillonQa,
+          scenarios: ticket.scenarios,
+          decision: 'renvoi_dev',
+        },
+      ],
+    };
+    this.verifierTailleCharge(
+      { spec: ticket.spec, design: ticket.design, urlMaquette: ticket.urlMaquette, commentaires: enAttente(ticket.commentaires), retourRecette: retourRecette(simule) },
+      'Le retour de recette est trop long pour la session de dev. Raccourcissez la note ou les observations.',
+    );
   }
 
   private verifierProjet(projetId: number | null): void {

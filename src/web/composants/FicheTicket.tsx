@@ -11,6 +11,7 @@ import type { OngletFiche } from './Carte';
 import { Commentaires } from './Commentaires';
 import { EditeurCorrection } from './EditeurCorrection';
 import { Fenetre } from './Fenetre';
+import { Recette } from './Recette';
 
 interface Props {
   ticket: Ticket;
@@ -20,6 +21,7 @@ interface Props {
   modifier: () => void;
   supprimer: () => void;
   remplacer: (ticket: Ticket) => void;
+  demanderRenvoi: () => void;
 }
 
 const ONGLETS: { id: OngletFiche; libelle: string }[] = [
@@ -31,7 +33,7 @@ const ONGLETS: { id: OngletFiche; libelle: string }[] = [
   { id: 'journal', libelle: 'Journal' },
 ];
 
-export function FicheTicket({ ticket, projet, ongletInitial, fermer, modifier, supprimer, remplacer }: Props) {
+export function FicheTicket({ ticket, projet, ongletInitial, fermer, modifier, supprimer, remplacer, demanderRenvoi }: Props) {
   // Un bug n'a ni spec ni design : ces onglets ne s'affichent pas.
   const onglets = ticket.nature === 'bug' ? ONGLETS.filter((o) => o.id !== 'spec' && o.id !== 'design') : ONGLETS;
   const [onglet, setOnglet] = useState<OngletFiche>(onglets.some((o) => o.id === ongletInitial) ? ongletInitial : 'description');
@@ -99,7 +101,7 @@ export function FicheTicket({ ticket, projet, ongletInitial, fermer, modifier, s
         {onglet === 'description' && <Description ticket={ticket} modifier={modifier} supprimer={supprimer} />}
         {onglet === 'spec' && <Spec ticket={ticket} remplacer={remplacer} commenter={() => commenterSur('spec')} />}
         {onglet === 'design' && <Design ticket={ticket} remplacer={remplacer} commenter={() => commenterSur('design')} />}
-        {onglet === 'scenarios' && <Scenarios ticket={ticket} remplacer={remplacer} commenter={() => commenterSur('tests')} />}
+        {onglet === 'scenarios' && <Recette ticket={ticket} remplacer={remplacer} commenter={() => commenterSur('tests')} demanderRenvoi={demanderRenvoi} />}
         {onglet === 'commentaires' && <Commentaires ticket={ticket} sujetInitial={sujet} remplacer={remplacer} />}
         {onglet === 'journal' && <Journal ticket={ticket} />}
       </div>
@@ -260,71 +262,6 @@ function Design({ ticket, remplacer, commenter }: { ticket: Ticket; remplacer: (
       ) : (
         <p className="texte">{ticket.runEnCours === 'design' ? 'Claude conçoit la maquette. Elle apparaîtra ici.' : 'Pas encore de design pour ce ticket.'}</p>
       )}
-    </>
-  );
-}
-
-function Scenarios({ ticket, remplacer, commenter }: { ticket: Ticket; remplacer: (t: Ticket) => void; commenter: () => void }) {
-  const [erreur, setErreur] = useState<string | null>(null);
-  // Valeurs affichées tout de suite, en attendant la réponse du serveur.
-  const [enAttente, setEnAttente] = useState<Record<number, boolean>>({});
-  const modifiable = ticket.colonne === 'test';
-
-  if (ticket.scenarios.length === 0) {
-    return <p className="texte">Les scénarios de test arrivent quand le ticket passe en test.</p>;
-  }
-
-  async function basculer(ordre: number, fait: boolean) {
-    setErreur(null);
-    setEnAttente((e) => ({ ...e, [ordre]: fait }));
-    try {
-      remplacer(await api.marquerScenario(ticket.id, ordre, fait));
-    } catch (e) {
-      setErreur(e instanceof Error ? e.message : 'Enregistrement impossible.');
-    } finally {
-      setEnAttente((e) => {
-        const reste = { ...e };
-        delete reste[ordre];
-        return reste;
-      });
-    }
-  }
-
-  return (
-    <>
-      <div className="entete-bloc">
-        {ticket.urlPreprod ? (
-          <p style={{ margin: 0 }}>
-            À tester sur{' '}
-            <a href={ticket.urlPreprod} target="_blank" rel="noreferrer noopener">
-              la préprod
-            </a>
-            .
-          </p>
-        ) : (
-          <span />
-        )}
-        <BoutonCommenter commenter={commenter} />
-      </div>
-      {erreur && (
-        <p className="message-erreur" role="alert">
-          {erreur}
-        </p>
-      )}
-      <ul className="liste-scenarios">
-        {ticket.scenarios.map((s) => (
-          <li key={s.id} className="scenario">
-            <input type="checkbox" id={`scenario-${s.id}`} checked={enAttente[s.id] ?? s.fait} disabled={!modifiable} onChange={(e) => basculer(s.id, e.target.checked)} />
-            <label htmlFor={`scenario-${s.id}`}>{s.objectif}</label>
-            <dl>
-              <dt>Étapes</dt>
-              <dd>{s.etapes}</dd>
-              <dt>Attendu</dt>
-              <dd>{s.resultatAttendu}</dd>
-            </dl>
-          </li>
-        ))}
-      </ul>
     </>
   );
 }

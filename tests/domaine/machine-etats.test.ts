@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { figerScenarios } from '../../src/domaine/recette';
 import { actionsDisponibles, estModifiable, estSupprimable, transition } from '../../src/domaine/machine-etats';
 import { indexColonne, nomBranche } from '../../src/domaine/colonnes';
 import { ACTEURS, COLONNES, TYPES_EVENEMENT, type Acteur, type Colonne, type TypeEvenement } from '../../src/domaine/types';
-import { CTX, EVENEMENTS, MAINTENANT, SCENARIOS, SCENARIOS_ENREGISTRES, TOUT_VERT, URL_MAQUETTE, ticket, ticketFavorable } from './fixtures';
+import { CTX, EVENEMENTS, MAINTENANT, SCENARIOS, SCENARIOS_AVEC_ECHEC, SCENARIOS_ENREGISTRES, TOUT_VERT, URL_MAQUETTE, ticket, ticketFavorable } from './fixtures';
 
 /**
  * Table de vérité écrite à la main, indépendante du code : pour chaque événement,
@@ -20,6 +21,8 @@ const AUTORISE: Record<TypeEvenement, { acteur: Acteur; depuis: Colonne[]; vers:
   DEV_TERMINE: { acteur: 'systeme', depuis: ['dev'], vers: 'meme' },
   PREPROD_DEPLOYEE: { acteur: 'systeme', depuis: ['dev'], vers: 'test' },
   DEPLOYER_PROD: { acteur: 'utilisatrice', depuis: ['test'], vers: 'deploiement' },
+  // Seul retour en arrière, après une recette en échec.
+  RENVOYER_EN_DEV: { acteur: 'utilisatrice', depuis: ['test'], vers: 'dev' },
   ETAPE_DEPLOIEMENT: { acteur: 'systeme', depuis: ['deploiement'], vers: 'meme' },
   DEPLOIEMENT_TERMINE: { acteur: 'systeme', depuis: ['deploiement'], vers: 'done' },
   ECHEC: { acteur: 'systeme', depuis: ['conception', 'dev', 'deploiement'], vers: 'meme' },
@@ -58,7 +61,7 @@ describe('matrice complète des transitions', () => {
 });
 
 describe('invariants', () => {
-  it('aucune transition autorisée ne saute de colonne ni ne recule, sauf la correction directe d’un bug', () => {
+  it('aucune transition autorisée ne saute de colonne ni ne recule, sauf la correction directe d’un bug et le renvoi en dev', () => {
     for (const type of TYPES_EVENEMENT) {
       for (const colonne of COLONNES) {
         for (const acteur of ACTEURS) {
@@ -68,7 +71,8 @@ describe('invariants', () => {
             if (r.ok) {
               const ecart = indexColonne(r.ticket.colonne) - indexColonne(colonne);
               const sautPermis = type === 'LANCER_CORRECTION' && avant.nature === 'bug' && colonne === 'backlog';
-              expect(sautPermis ? [2] : [0, 1]).toContain(ecart);
+              const retourPermis = type === 'RENVOYER_EN_DEV' && colonne === 'test';
+              expect(sautPermis ? [2] : retourPermis ? [-1] : [0, 1]).toContain(ecart);
             }
           }
         }
@@ -341,7 +345,7 @@ describe('fin du dev : déploiement en préprod', () => {
     expect(r.ticket.colonne).toBe('dev');
     expect(r.ticket.runEnCours).toBe('preprod');
     expect(r.ticket.scenarios).toHaveLength(2);
-    expect(r.ticket.scenarios.every((s) => !s.fait)).toBe(true);
+    expect(r.ticket.scenarios.every((s) => s.resultat === 'a_tester' && s.observation === '')).toBe(true);
     expect(r.ticket.urlPreprod).toBe(null);
     expect(r.effets).toEqual([{ type: 'DEMARRER_RUN', run: 'preprod' }]);
   });
@@ -728,5 +732,110 @@ describe('bugs : correction directe sans spec', () => {
     const bloque = bug({ colonne: 'dev', blocage: { motif: 'Quota Claude atteint', cause: 'quota', le: MAINTENANT, repriseEstimee: null } });
     const r = transition(bloque, EVENEMENTS.RELANCER, 'utilisatrice', CTX);
     expect(r.ok && r.ticket).toMatchObject({ colonne: 'dev', runEnCours: 'dev', blocage: null });
+  });
+});
+
+describe('renvoi en dev après la recette', () => {
+  const enTest = ticket({
+    colonne: 'test',
+    spec: '# v1',
+    branche: 'claude/12-fiche-personnage',
+    iteration: 3,
+    controles: TOUT_VERT,
+    scenarios: SCENARIOS_AVEC_ECHEC,
+    urlPreprod: 'https://preprod.exemple.fr',
+    versionPreprod: 'a1b2c3d',
+    brouillonQa: '  Le bouton est trop petit sur téléphone.  ',
+  });
+  const renvoi = { type: 'RENVOYER_EN_DEV', confirmation: true } as const;
+
+  it('relance le dev sur la même branche, itération et contrôles remis à zéro', () => {
+    const r = transition(enTest, renvoi, 'utilisatrice', CTX);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.ticket).toMatchObject({
+      colonne: 'dev',
+      runEnCours: 'dev',
+      branche: 'claude/12-fiche-personnage',
+      iteration: 0,
+      controles: { unitaires: 'en_attente', non_regression: 'en_attente', exploratoire: 'en_attente' },
+      scenarios: [],
+      brouillonQa: '',
+    });
+    expect(r.effets).toEqual([{ type: 'DEMARRER_RUN', run: 'dev' }]);
+  });
+
+  it('produit une note QA figée avec la version, la note et les scénarios', () => {
+    const r = transition(enTest, renvoi, 'utilisatrice', CTX);
+    if (!r.ok) throw new Error(r.message);
+    expect(r.noteQa).toEqual({
+      date: MAINTENANT,
+      version: 'a1b2c3d',
+      note: 'Le bouton est trop petit sur téléphone.',
+      decision: 'renvoi_dev',
+      scenarios: figerScenarios(SCENARIOS_AVEC_ECHEC),
+    });
+  });
+
+  it('journalise le passage puis le résumé des échecs', () => {
+    const r = transition(enTest, renvoi, 'utilisatrice', CTX);
+    if (!r.ok) throw new Error(r.message);
+    expect(r.journal[0]).toEqual({ type: 'transition', detail: 'Passage de En test à En dev.' });
+    expect(r.journal[1]!.detail).toBe('Recette de la version a1b2c3d renvoyée en dev, 1 scénario échoué : « Cas d’erreur », avec une note.');
+  });
+
+  it('accepte une note sans échec, et un échec sans note', () => {
+    const sansEchec = { ...enTest, scenarios: SCENARIOS_ENREGISTRES };
+    expect(transition(sansEchec, renvoi, 'utilisatrice', CTX).ok).toBe(true);
+    expect(transition({ ...enTest, brouillonQa: '' }, renvoi, 'utilisatrice', CTX).ok).toBe(true);
+  });
+
+  it('refuse sans échec ni note, avec une explication', () => {
+    const r = transition({ ...enTest, scenarios: SCENARIOS_ENREGISTRES, brouillonQa: '   ' }, renvoi, 'utilisatrice', CTX);
+    expect(r).toMatchObject({ ok: false, code: 'CONDITION_NON_REMPLIE' });
+    if (!r.ok) expect(r.message).toContain('au moins un scénario échoué');
+  });
+
+  it('refuse sans confirmation explicite', () => {
+    expect(transition(enTest, { type: 'RENVOYER_EN_DEV', confirmation: false }, 'utilisatrice', CTX)).toMatchObject({ ok: false, code: 'CONDITION_NON_REMPLIE' });
+  });
+
+  it('refuse pendant un run et pour le système', () => {
+    expect(transition({ ...enTest, runEnCours: 'deploiement' }, renvoi, 'utilisatrice', CTX).ok).toBe(false);
+    expect(transition(enTest, renvoi, 'systeme', CTX)).toMatchObject({ ok: false, code: 'ACTEUR_INTERDIT' });
+  });
+
+  it('écrit « version inconnue » pour un ticket arrivé en test avant l’enregistrement de la version', () => {
+    const r = transition({ ...enTest, versionPreprod: null }, renvoi, 'utilisatrice', CTX);
+    if (!r.ok) throw new Error(r.message);
+    expect(r.noteQa?.version).toBe(null);
+    expect(r.journal[1]!.detail).toContain('version inconnue');
+  });
+
+  it('est proposé dans les actions seulement quand il est permis', () => {
+    expect(actionsDisponibles(enTest)).toContain('RENVOYER_EN_DEV');
+    expect(actionsDisponibles({ ...enTest, scenarios: SCENARIOS_ENREGISTRES, brouillonQa: '' })).not.toContain('RENVOYER_EN_DEV');
+  });
+
+  it('après un blocage quota, Relancer refait le dev et non la seule préprod', () => {
+    const r = transition(enTest, renvoi, 'utilisatrice', CTX);
+    if (!r.ok) throw new Error(r.message);
+    const bloque = transition(r.ticket, EVENEMENTS.QUOTA_ATTEINT, 'systeme', CTX);
+    if (!bloque.ok) throw new Error(bloque.message);
+    const relance = transition(bloque.ticket, EVENEMENTS.RELANCER, 'utilisatrice', CTX);
+    expect(relance).toMatchObject({ ok: true, effets: [{ type: 'DEMARRER_RUN', run: 'dev' }] });
+  });
+
+  it('la préprod suivante enregistre sa version sur le ticket', () => {
+    const preprod = ticket({ colonne: 'dev', runEnCours: 'preprod', controles: TOUT_VERT, scenarios: SCENARIOS_ENREGISTRES });
+    const r = transition(preprod, { type: 'PREPROD_DEPLOYEE', urlPreprod: 'https://p.exemple.fr', version: ' f00ba47 ' }, 'systeme', CTX);
+    expect(r).toMatchObject({ ok: true, ticket: { colonne: 'test', versionPreprod: 'f00ba47' } });
+  });
+
+  it('la mise en prod enregistre aussi une note QA, même avec des scénarios à tester', () => {
+    const r = transition({ ...enTest, scenarios: SCENARIOS_ENREGISTRES }, EVENEMENTS.DEPLOYER_PROD, 'utilisatrice', CTX);
+    if (!r.ok) throw new Error(r.message);
+    expect(r.noteQa).toMatchObject({ decision: 'mise_en_prod', version: 'a1b2c3d', note: 'Le bouton est trop petit sur téléphone.' });
+    expect(r.ticket.brouillonQa).toBe('');
   });
 });

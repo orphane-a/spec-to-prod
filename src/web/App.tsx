@@ -3,7 +3,8 @@ import { afficheDansTableau, DEFINITIONS_COLONNES } from '../domaine/colonnes';
 import { resultatDepot, type ActionDepot } from '../domaine/glisser-deposer';
 import type { Nature, Ticket } from '../domaine/types';
 import { api, type Action } from './api';
-import { Carte, type OngletFiche } from './composants/Carte';
+import { compterResultats } from '../domaine/recette';
+import { Carte, resumeRecette, type OngletFiche } from './composants/Carte';
 import { Colonne } from './composants/Colonne';
 import { Confirmation } from './composants/Confirmation';
 import { Entete } from './composants/Entete';
@@ -19,6 +20,7 @@ type Fenetre =
   | { type: 'modification'; id: number }
   | { type: 'fiche'; id: number; onglet: OngletFiche }
   | { type: 'deploiement'; id: number }
+  | { type: 'renvoi'; id: number; depuisFiche: boolean }
   | { type: 'suppression'; id: number };
 
 export function App() {
@@ -111,6 +113,7 @@ export function App() {
               lancerDev={() => agir(ticket, 'lancer-dev')}
               lancerCorrection={() => agir(ticket, 'lancer-correction')}
               demanderDeploiement={() => setFenetre({ type: 'deploiement', id: ticket.id })}
+              demanderRenvoi={() => setFenetre({ type: 'renvoi', id: ticket.id, depuisFiche: false })}
               relancer={() => agir(ticket, 'relancer')}
             />
           ))}
@@ -122,6 +125,8 @@ export function App() {
   const ficheOuverte = fenetre.type === 'fiche' ? ticketPar(fenetre.id) : undefined;
   const aModifier = fenetre.type === 'modification' ? ticketPar(fenetre.id) : undefined;
   const aDeployer = fenetre.type === 'deploiement' ? ticketPar(fenetre.id) : undefined;
+  const aRenvoyer = fenetre.type === 'renvoi' ? ticketPar(fenetre.id) : undefined;
+  const recetteADeployer = aDeployer ? compterResultats(aDeployer.scenarios) : null;
   const aSupprimer = fenetre.type === 'suppression' ? ticketPar(fenetre.id) : undefined;
 
   return (
@@ -222,7 +227,26 @@ export function App() {
           modifier={() => setFenetre({ type: 'modification', id: ficheOuverte.id })}
           supprimer={() => setFenetre({ type: 'suppression', id: ficheOuverte.id })}
           remplacer={remplacer}
+          demanderRenvoi={() => setFenetre({ type: 'renvoi', id: ficheOuverte.id, depuisFiche: true })}
         />
+      )}
+
+      {aRenvoyer && fenetre.type === 'renvoi' && (
+        <Confirmation
+          titre="Renvoyer en dev ?"
+          libelleConfirmer="Oui, renvoyer en dev"
+          fermer={() => (fenetre.depuisFiche ? setFenetre({ type: 'fiche', id: aRenvoyer.id, onglet: 'scenarios' }) : fermer())}
+          confirmer={async () => {
+            remplacer(await api.agir(aRenvoyer.id, 'renvoyer-en-dev', { confirmation: true }));
+            setFenetre(fenetre.depuisFiche ? { type: 'fiche', id: aRenvoyer.id, onglet: 'scenarios' } : { type: 'aucune' });
+          }}
+        >
+          <p style={{ marginTop: 0 }}>
+            « {aRenvoyer.titre} » repart en dev sur la branche {aRenvoyer.branche ?? 'du ticket'}. Claude reçoit votre note de recette et les scénarios échoués.
+          </p>
+          <p>{resumeRecette(compterResultats(aRenvoyer.scenarios))} La note QA est enregistrée et ne pourra plus être modifiée.</p>
+          <p style={{ marginBottom: 0 }}>Une nouvelle session de dev démarre : elle consomme du quota Claude.</p>
+        </Confirmation>
       )}
 
       {aDeployer && (
@@ -238,9 +262,12 @@ export function App() {
           <p style={{ marginTop: 0 }}>
             La branche de « {aDeployer.titre} » sera fusionnée puis envoyée sur le serveur de production.
           </p>
-          <p style={{ marginBottom: 0 }}>
-            {aDeployer.scenarios.filter((s) => s.fait).length} scénarios faits sur {aDeployer.scenarios.length}.
-          </p>
+          <p style={{ marginBottom: 0 }}>{resumeRecette(recetteADeployer!)} Une note QA de mise en prod est enregistrée.</p>
+          {recetteADeployer!.echoues + recetteADeployer!.aTester > 0 && (
+            <p className="message-erreur" role="status" style={{ marginBottom: 0 }}>
+              Attention : il reste des scénarios échoués ou à tester. Vous pouvez tout de même déployer.
+            </p>
+          )}
         </Confirmation>
       )}
 

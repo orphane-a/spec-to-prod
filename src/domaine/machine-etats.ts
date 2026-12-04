@@ -1,3 +1,4 @@
+import { figerScenarios, libelleVersion, renvoiJustifie, resumeRenvoi } from './recette';
 import { CONTROLES_INITIAUX, ETAPES_INITIALES, definitionColonne, nomBranche } from './colonnes';
 import {
   TYPES_EVENEMENT,
@@ -5,6 +6,8 @@ import {
   type Colonne,
   type ContexteTransition,
   type ControlesDev,
+  type DecisionQa,
+  type SaisieNoteQa,
   type Effet,
   type EntreeJournal,
   type Evenement,
@@ -36,6 +39,8 @@ const REGLES: Record<TypeEvenement, Regle> = {
   DEV_TERMINE: { acteur: 'systeme', depuis: ['dev'] },
   PREPROD_DEPLOYEE: { acteur: 'systeme', depuis: ['dev'] },
   DEPLOYER_PROD: { acteur: 'utilisatrice', depuis: ['test'] },
+  // Seul retour en arrière : la recette échoue, le ticket repart en dev sur la même branche.
+  RENVOYER_EN_DEV: { acteur: 'utilisatrice', depuis: ['test'] },
   ETAPE_DEPLOIEMENT: { acteur: 'systeme', depuis: ['deploiement'] },
   DEPLOIEMENT_TERMINE: { acteur: 'systeme', depuis: ['deploiement'] },
   ECHEC: { acteur: 'systeme', depuis: ['conception', 'dev', 'deploiement'] },
@@ -79,11 +84,21 @@ const refus = (code: Extract<ResultatTransition, { ok: false }>['code'], message
 
 const condition = (message: string) => refus('CONDITION_NON_REMPLIE', message);
 
-const succes = (ticket: Ticket, journal: EntreeJournal[], effets: Effet[] = []): ResultatTransition => ({
+const succes = (ticket: Ticket, journal: EntreeJournal[], effets: Effet[] = [], noteQa?: SaisieNoteQa): ResultatTransition => ({
   ok: true,
   ticket,
   journal,
   effets,
+  ...(noteQa ? { noteQa } : {}),
+});
+
+/** Note QA de la recette en cours, avec la décision prise. */
+const noteDeRecette = (ticket: Ticket, decision: DecisionQa, date: string): SaisieNoteQa => ({
+  date,
+  version: ticket.versionPreprod,
+  note: ticket.brouillonQa.trim(),
+  scenarios: figerScenarios(ticket.scenarios),
+  decision,
 });
 
 const demarrer = (run: TypeRun): Effet => ({ type: 'DEMARRER_RUN', run });
@@ -228,7 +243,7 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
       if (evenement.scenarios.length < SCENARIOS_MINIMUM) {
         return condition('Il faut au moins deux scénarios de test : le cas nominal et un cas d’erreur.');
       }
-      const scenarios = evenement.scenarios.map((s, i) => ({ ...s, id: i + 1, fait: false }));
+      const scenarios = evenement.scenarios.map((s, i) => ({ ...s, id: i + 1, resultat: 'a_tester' as const, observation: '' }));
       const termine: Ticket = { ...t, controles: evenement.controles, scenarios };
       const journal: EntreeJournal[] = [
         { type: 'test', detail: resumeControles(evenement.controles) },
@@ -249,7 +264,7 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
       if (!estLienWeb(evenement.urlPreprod)) return condition('La préprod doit être un lien web.');
       if (!evenement.version.trim()) return condition('La version déployée en préprod est obligatoire.');
       const url = evenement.urlPreprod.trim();
-      return succes({ ...t, colonne: 'test', runEnCours: null, urlPreprod: url }, [
+      return succes({ ...t, colonne: 'test', runEnCours: null, urlPreprod: url, versionPreprod: evenement.version.trim() }, [
         { type: 'deploiement', detail: `Préprod à jour, version ${evenement.version.trim()} : ${url}` },
         passage('dev', 'test'),
       ]);
@@ -258,10 +273,35 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
     case 'DEPLOYER_PROD':
       if (!evenement.confirmation) return condition('La mise en prod demande votre confirmation explicite.');
       return succes(
-        { ...t, colonne: 'deploiement', runEnCours: 'deploiement', etapesDeploiement: { ...ETAPES_INITIALES } },
-        [passage('test', 'deploiement'), { type: 'action', detail: 'Vous avez confirmé la mise en prod.' }],
+        { ...t, colonne: 'deploiement', runEnCours: 'deploiement', etapesDeploiement: { ...ETAPES_INITIALES }, brouillonQa: '' },
+        [
+          passage('test', 'deploiement'),
+          { type: 'action', detail: 'Vous avez confirmé la mise en prod.' },
+          { type: 'recette', detail: `Note QA enregistrée : mise en prod de la ${libelleVersion(ticket.versionPreprod)}.` },
+        ],
         [demarrer('deploiement')],
+        noteDeRecette(ticket, 'mise_en_prod', ctx.maintenant),
       );
+
+    case 'RENVOYER_EN_DEV': {
+      if (!evenement.confirmation) return condition('Le renvoi en dev demande votre confirmation explicite.');
+      if (ticket.runEnCours) return condition('Attendez la fin du run en cours.');
+      if (!renvoiJustifie(ticket)) {
+        return condition('Pour renvoyer en dev, marquez au moins un scénario échoué ou écrivez une note de recette : Claude doit savoir quoi corriger.');
+      }
+      const note = noteDeRecette(ticket, 'renvoi_dev', ctx.maintenant);
+      return succes(
+        // Même branche. Itération et contrôles repartent de zéro, sinon Relancer ne referait que la préprod.
+        { ...t, colonne: 'dev', runEnCours: 'dev', iteration: 0, controles: { ...CONTROLES_INITIAUX }, scenarios: [], brouillonQa: '' },
+        [
+          passage('test', 'dev'),
+          { type: 'recette', detail: resumeRenvoi(note.version, note.scenarios, note.note) },
+          { type: 'action', detail: `Vous avez renvoyé le ticket en dev sur la branche ${ticket.branche ?? 'du ticket'}. Claude reprend avec le retour de recette.` },
+        ],
+        [demarrer('dev')],
+        note,
+      );
+    }
 
     case 'ETAPE_DEPLOIEMENT':
       if (ticket.runEnCours !== 'deploiement') return condition('Aucun déploiement en cours.');
@@ -337,7 +377,7 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
 export function actionsDisponibles(ticket: Ticket): TypeEvenement[] {
   const ctx = { maintenant: ticket.modifieLe };
   return TYPES_EVENEMENT.filter((type) => REGLES[type].acteur === 'utilisatrice' && !PAR_COMMENTAIRE.includes(type)).filter((type) => {
-    const evenement = (type === 'DEPLOYER_PROD' ? { type, confirmation: true } : { type }) as Evenement;
+    const evenement = (type === 'DEPLOYER_PROD' || type === 'RENVOYER_EN_DEV' ? { type, confirmation: true } : { type }) as Evenement;
     return transition(ticket, evenement, 'utilisatrice', ctx).ok;
   });
 }

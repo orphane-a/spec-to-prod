@@ -41,10 +41,38 @@ export const scenarioSaisieSchema = z.object({
 });
 export type ScenarioSaisie = z.infer<typeof scenarioSaisieSchema>;
 
+/** Résultat d'un scénario pendant la recette, saisi seulement en colonne En test. */
+export const RESULTATS_SCENARIO = ['a_tester', 'reussi', 'echoue'] as const;
+export type ResultatScenario = (typeof RESULTATS_SCENARIO)[number];
+
+export const OBSERVATION_MAX = 1000;
+export const NOTE_QA_MAX = 5000;
+
 export interface Scenario extends ScenarioSaisie {
   id: number;
-  fait: boolean;
+  resultat: ResultatScenario;
+  /** Observation facultative de l'utilisatrice, vide par défaut. */
+  observation: string;
 }
+
+/** Scénario recopié tel quel dans une note QA : il ne bouge plus ensuite. */
+export type ScenarioFige = Omit<Scenario, 'id'>;
+
+export const DECISIONS_QA = ['renvoi_dev', 'mise_en_prod'] as const;
+export type DecisionQa = (typeof DECISIONS_QA)[number];
+
+/** Trace d'une recette. Une note enregistrée ne se modifie ni ne se supprime. */
+export interface NoteQa {
+  id: number;
+  date: string;
+  /** Version testée en préprod. Null pour un ticket arrivé en test avant son enregistrement. */
+  version: string | null;
+  note: string;
+  scenarios: ScenarioFige[];
+  decision: DecisionQa;
+}
+
+export type SaisieNoteQa = Omit<NoteQa, 'id'>;
 
 export const SUJETS_COMMENTAIRE = ['general', 'spec', 'design', 'tests'] as const;
 export type SujetCommentaire = (typeof SUJETS_COMMENTAIRE)[number];
@@ -96,6 +124,12 @@ export interface Ticket {
   scenarios: Scenario[];
   commentaires: Commentaire[];
   urlPreprod: string | null;
+  /** Version publiée en préprod pour ce ticket, reçue avec PREPROD_DEPLOYEE. */
+  versionPreprod: string | null;
+  /** Note libre de la recette en cours, gardée en brouillon tant que la décision n'est pas prise. */
+  brouillonQa: string;
+  /** Historique des recettes, de la plus ancienne à la plus récente. */
+  notesQa: NoteQa[];
   versionDeployee: string | null;
   deployeLe: string | null;
   creeLe: string;
@@ -122,6 +156,8 @@ export const evenementSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('PREPROD_DEPLOYEE'), urlPreprod: z.string(), version: z.string() }),
   z.object({ type: z.literal('DEPLOYER_PROD'), confirmation: z.boolean() }),
+  // Retour de En test vers En dev après une recette en échec, toujours sur confirmation.
+  z.object({ type: z.literal('RENVOYER_EN_DEV'), confirmation: z.boolean() }),
   z.object({ type: z.literal('ETAPE_DEPLOIEMENT'), etapes: etapesDeploiementSchema }),
   z.object({ type: z.literal('DEPLOIEMENT_TERMINE'), version: z.string() }),
   z.object({ type: z.literal('ECHEC'), motif: z.string(), conflit: z.boolean().optional() }),
@@ -145,6 +181,7 @@ export const TYPES_EVENEMENT = [
   'DEV_TERMINE',
   'PREPROD_DEPLOYEE',
   'DEPLOYER_PROD',
+  'RENVOYER_EN_DEV',
   'ETAPE_DEPLOIEMENT',
   'DEPLOIEMENT_TERMINE',
   'ECHEC',
@@ -154,7 +191,7 @@ export const TYPES_EVENEMENT = [
   'RETRAVAILLER_DESIGN',
 ] as const satisfies readonly TypeEvenement[];
 
-export type TypeJournal = 'transition' | 'action' | 'iteration' | 'test' | 'blocage' | 'deblocage' | 'deploiement' | 'spec' | 'design' | 'commentaire';
+export type TypeJournal = 'transition' | 'action' | 'iteration' | 'test' | 'blocage' | 'deblocage' | 'deploiement' | 'spec' | 'design' | 'commentaire' | 'recette';
 
 export interface EntreeJournal {
   type: TypeJournal;
@@ -177,7 +214,7 @@ export type CodeRefus =
   | 'CONDITION_NON_REMPLIE';
 
 export type ResultatTransition =
-  | { ok: true; ticket: Ticket; journal: EntreeJournal[]; effets: Effet[] }
+  | { ok: true; ticket: Ticket; journal: EntreeJournal[]; effets: Effet[]; noteQa?: SaisieNoteQa }
   | { ok: false; code: CodeRefus; message: string };
 
 export interface ContexteTransition {

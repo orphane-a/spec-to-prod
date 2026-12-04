@@ -80,7 +80,7 @@ describe('import des anciens kanbans', () => {
     expect(depots.projets.parNom('AMLF')).toBeNull();
     const ticket = depots.tickets.importer(projet.id, convertirCarte(carteOptivie, 'Optivie', projet.urlPreprod)!);
     expect(ticket).toMatchObject({ projetId: projet.id, colonne: 'done', specVersion: 1 });
-    expect(ticket.scenarios[0]!.fait).toBe(true);
+    expect(ticket.scenarios[0]!.resultat).toBe('reussi');
     expect(depots.tickets.journal(ticket.id).map((e) => e.date)).toEqual([
       '2026-10-30T10:00:00.000Z',
       '2026-10-31T10:00:00.000Z',

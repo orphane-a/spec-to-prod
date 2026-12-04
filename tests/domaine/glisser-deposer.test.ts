@@ -53,7 +53,11 @@ describe('chaque dépôt accepté mène bien à la colonne visée', () => {
 
 describe('messages de refus', () => {
   it('retour en arrière', () => {
-    expect(resultatDepot(pret.test, 'dev')).toEqual({ type: 'refus', message: 'Un ticket ne revient pas en arrière.' });
+    expect(resultatDepot(pret.deploiement, 'test')).toEqual({ type: 'refus', message: 'Un ticket ne revient pas en arrière.' });
+  });
+
+  it('renvoi en dev : seulement par le bouton', () => {
+    expect(resultatDepot(pret.test, 'dev')).toEqual({ type: 'refus', message: 'Pour renvoyer ce ticket en dev, utilisez le bouton Renvoyer en dev.' });
   });
 
   it('saut de colonne', () => {

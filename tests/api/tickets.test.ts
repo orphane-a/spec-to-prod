@@ -199,8 +199,9 @@ describe('parcours complet jusqu’en Done', () => {
     r = await app.service.recevoir(runPreprod.id, { type: 'PREPROD_DEPLOYEE', urlPreprod: 'https://preprod.optivie.orphane.fr', version: 'a1b2c3d' });
     expect(r).toMatchObject({ ignore: false, ticket: { colonne: 'test', urlPreprod: 'https://preprod.optivie.orphane.fr' } });
 
-    const coche = await app.serveur.inject({ method: 'PATCH', url: `/api/tickets/${id}/scenarios/1`, payload: { fait: true } });
-    expect(coche.json().scenarios[0].fait).toBe(true);
+    const coche = await app.serveur.inject({ method: 'PATCH', url: `/api/tickets/${id}/scenarios/1`, payload: { resultat: 'reussi' } });
+    expect(coche.json().scenarios[0]).toMatchObject({ resultat: 'reussi', observation: '' });
+    expect(coche.json().versionPreprod).toBe('a1b2c3d');
 
     expect((await agir(app, id, 'deployer-prod')).statusCode).toBe(409);
     const prod = await agir(app, id, 'deployer-prod', { confirmation: true });
@@ -257,9 +258,9 @@ describe('parcours complet jusqu’en Done', () => {
     expect(r.json()).toMatchObject({ runEnCours: 'design' });
   });
 
-  it('les scénarios ne se cochent qu’en phase de test', async () => {
+  it('les résultats des scénarios ne se saisissent qu’en phase de test', async () => {
     const { id } = await creerTicket(app);
-    const r = await app.serveur.inject({ method: 'PATCH', url: `/api/tickets/${id}/scenarios/1`, payload: { fait: true } });
+    const r = await app.serveur.inject({ method: 'PATCH', url: `/api/tickets/${id}/scenarios/1`, payload: { resultat: 'reussi' } });
     expect(r.statusCode).toBe(409);
   });
 });

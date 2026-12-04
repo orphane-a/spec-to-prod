@@ -1,4 +1,5 @@
-import type { ControlesDev, Evenement, Ticket } from '../../domaine/types';
+import { retourRecette } from '../../domaine/recette';
+import type { ControlesDev, Evenement, ScenarioSaisie, Ticket } from '../../domaine/types';
 import { QuotaAtteintErreur, type DemandeRun, type Executeur, type ReponseLancement } from './executeur';
 import { CHEMIN_BUG, SOURCES } from './webhooks';
 
@@ -15,6 +16,9 @@ import { CHEMIN_BUG, SOURCES } from './webhooks';
  *   #simu:echec-preprod       le déploiement en préprod échoue
  *   #simu:echec-deploiement   le déploiement en prod échoue à l'envoi sur le serveur
  *   #simu:bug-trouve          pendant le dev, l'agent de test signale un bug hors du ticket
+ *
+ * Reprise après un renvoi en dev : le faux Claude ajoute un scénario de vérification
+ * par point échoué de la recette, comme le demande le prompt de la tâche dev.
  */
 
 export type Envoyer = (chemin: string, corps: object) => Promise<void>;
@@ -225,7 +229,17 @@ function designSimule(ticket: Ticket): string {
   ].join('\n');
 }
 
-function scenariosSimules(ticket: Ticket) {
+function scenariosSimules(ticket: Ticket): ScenarioSaisie[] {
+  const retour = retourRecette(ticket);
+  const verifications = (retour?.echecs ?? []).map((e) => ({
+    objectif: `Vérifier : ${e.objectif}`,
+    etapes: e.etapes,
+    resultatAttendu: e.resultatAttendu,
+  }));
+  return [...verifications, ...scenariosDeBase(ticket)];
+}
+
+function scenariosDeBase(ticket: Ticket): ScenarioSaisie[] {
   if (ticket.nature === 'bug') {
     return [
       { objectif: 'Rejouer le bug', etapes: `Ouvrir la préprod et refaire le parcours décrit dans « ${ticket.titre} ».`, resultatAttendu: 'Le bug ne se produit plus.' },

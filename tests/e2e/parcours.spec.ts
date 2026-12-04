@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 export const MOT_DE_PASSE = 'mot-de-passe-des-tests-e2e';
 
@@ -23,6 +23,13 @@ test('connexion : le tableau demande le mot de passe et refuse un mauvais', asyn
 });
 
 const colonne = (page: Page, nom: string) => page.getByRole('region', { name: nom, exact: true });
+
+/** Choisit le résultat d'un scénario dans la fiche ouverte. */
+async function resultat(fiche: Locator, objectif: string, choix: 'À tester' | 'Réussi' | 'Échoué') {
+  const groupe = fiche.getByRole('group', { name: `Résultat de « ${objectif} »` });
+  await groupe.getByRole('radio', { name: choix }).check();
+  await expect(groupe.getByRole('radio', { name: choix })).toBeChecked();
+}
 
 async function ajouterTicket(page: Page, titre: string, description: string) {
   await page.getByRole('button', { name: 'Ajouter un ticket' }).click();
@@ -67,12 +74,12 @@ test('un ticket va du backlog à Done avec trois décisions et une confirmation'
 
   const enTest = colonne(page, 'En test').getByRole('article', { name: titre });
   await expect(enTest.getByText('Préprod à jour')).toBeVisible({ timeout: 15_000 });
-  await expect(enTest.getByText('3 scénarios à réaliser, aucun encore fait.')).toBeVisible();
+  await expect(enTest.getByText('0 réussi, 0 échoué, 3 à tester.')).toBeVisible();
 
   await enTest.getByRole('button', { name: 'Ouvrir les scénarios' }).click();
-  await fiche.getByRole('checkbox', { name: 'Cas nominal' }).check();
+  await resultat(fiche, 'Cas nominal', 'Réussi');
   await fiche.getByRole('button', { name: 'Fermer' }).click();
-  await expect(enTest.getByText('3 scénarios à réaliser, 1 déjà fait.')).toBeVisible();
+  await expect(enTest.getByText('1 réussi, 0 échoué, 2 à tester.')).toBeVisible();
 
   await enTest.getByRole('button', { name: 'Déployer en prod' }).click();
   const confirmation = page.getByRole('dialog', { name: 'Déployer en prod ?' });
@@ -314,15 +321,81 @@ test('un bug signalé va du backlog à Done sans conception', async ({ page }) =
   await expect(enDev.getByText(/Branche claude\/\d+-le-bouton-envoyer-reste-grise/)).toBeVisible();
 
   const enTest = colonneBugs(page, 'En test').getByRole('article', { name: titre });
-  await expect(enTest.getByText('2 scénarios à réaliser, aucun encore fait.')).toBeVisible({ timeout: 15_000 });
+  await expect(enTest.getByText('0 réussi, 0 échoué, 2 à tester.')).toBeVisible({ timeout: 15_000 });
 
   await enTest.getByRole('button', { name: 'Ouvrir les scénarios' }).click();
   const fiche = page.getByRole('dialog', { name: titre });
   await expect(fiche.getByRole('tab', { name: 'Spec' })).toHaveCount(0);
-  await expect(fiche.getByRole('checkbox', { name: 'Rejouer le bug' })).toBeVisible();
+  await expect(fiche.getByRole('group', { name: 'Résultat de « Rejouer le bug »' })).toBeVisible();
   await fiche.getByRole('button', { name: 'Fermer' }).click();
 
   await enTest.getByRole('button', { name: 'Déployer en prod' }).click();
   await page.getByRole('dialog', { name: 'Déployer en prod ?' }).getByRole('button', { name: 'Oui, déployer en prod' }).click();
   await expect(colonneBugs(page, 'Done').getByRole('article', { name: titre }).getByText(/corrigé le/)).toBeVisible({ timeout: 15_000 });
+});
+
+test('une recette en échec renvoie le ticket en dev, puis une nouvelle recette part sur la nouvelle préprod', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Signaler un bug' }).click();
+  const fenetre = page.getByRole('dialog', { name: 'Signaler un bug' });
+  const titre = 'Le total du panier est faux';
+  await fenetre.getByLabel('Titre').fill(titre);
+  await fenetre.getByLabel('Description').fill('Avec deux articles, le total affiche le prix d’un seul.');
+  // Un projet dont la préprod est libre.
+  await fenetre.getByLabel('Projet').selectOption({ label: 'Briauthé' });
+  await fenetre.getByRole('button', { name: 'Ajouter aux bugs' }).click();
+  await colonneBugs(page, 'Backlog').getByRole('article', { name: titre }).getByRole('button', { name: 'Lancer la correction' }).click();
+
+  const enTest = colonneBugs(page, 'En test').getByRole('article', { name: titre });
+  await expect(enTest.getByText('0 réussi, 0 échoué, 2 à tester.')).toBeVisible({ timeout: 15_000 });
+  // Sans échec ni note, le renvoi n'est pas proposé sur la carte.
+  await expect(enTest.getByRole('button', { name: 'Renvoyer en dev' })).toHaveCount(0);
+
+  await enTest.getByRole('button', { name: 'Ouvrir les scénarios' }).click();
+  const fiche = page.getByRole('dialog', { name: titre });
+  await expect(fiche.getByRole('button', { name: 'Renvoyer en dev' })).toBeDisabled();
+  await expect(fiche.getByText('Pour renvoyer en dev, marquez au moins un scénario échoué ou écrivez une note.')).toBeVisible();
+
+  await resultat(fiche, 'Rejouer le bug', 'Échoué');
+  const observation = fiche.getByRole('listitem').filter({ hasText: 'Rejouer le bug' }).getByLabel('Observation, facultative');
+  await observation.fill('Le total reste à 12 euros pour deux articles.');
+  const note = fiche.getByLabel('Ce que vous avez constaté en préprod', { exact: false });
+  await note.fill('Même souci après avoir vidé le panier.');
+  await note.blur();
+  await expect(fiche.getByText('Brouillon enregistré.')).toBeVisible();
+
+  // Le brouillon et l'observation survivent à la fermeture de la fiche.
+  await fiche.getByRole('button', { name: 'Fermer' }).click();
+  await expect(enTest.getByText('0 réussi, 1 échoué, 1 à tester.')).toBeVisible();
+  await expect(enTest.getByRole('button', { name: 'Renvoyer en dev' })).toBeVisible();
+  await enTest.getByRole('button', { name: 'Ouvrir les scénarios' }).click();
+  await expect(observation).toHaveValue('Le total reste à 12 euros pour deux articles.');
+  await expect(note).toHaveValue('Même souci après avoir vidé le panier.');
+
+  await fiche.getByRole('button', { name: 'Renvoyer en dev' }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Renvoyer en dev ?' });
+  await expect(confirmation.getByText('elle consomme du quota Claude', { exact: false })).toBeVisible();
+  await confirmation.getByRole('button', { name: 'Oui, renvoyer en dev' }).click();
+
+  // La fiche revient, le ticket est reparti en dev, la note QA est lisible.
+  await expect(colonneBugs(page, 'En dev').getByRole('article', { name: titre })).toBeVisible();
+  await expect(fiche.getByRole('heading', { name: 'Notes QA' })).toBeVisible();
+  await expect(fiche.getByText('Même souci après avoir vidé le panier.')).toBeVisible();
+
+  // Nouvelle préprod, nouveaux scénarios dont la vérification du point échoué, tous à tester.
+  await expect(fiche.getByRole('group', { name: 'Résultat de « Vérifier : Rejouer le bug »' })).toBeVisible({ timeout: 15_000 });
+  await expect(fiche.getByText('0 réussi, 0 échoué, 3 à tester.')).toBeVisible();
+  await resultat(fiche, 'Vérifier : Rejouer le bug', 'Réussi');
+  await expect(fiche.getByRole('heading', { name: 'Notes QA' })).toBeVisible();
+  await fiche.getByRole('tab', { name: 'Journal' }).click();
+  await expect(fiche.getByText('Passage de En test à En dev.')).toBeVisible();
+  await expect(fiche.getByText(/1 scénario échoué : « Rejouer le bug », avec une note\./)).toBeVisible();
+  await fiche.getByRole('button', { name: 'Fermer' }).click();
+
+  // La mise en prod avertit des scénarios encore à tester, sans interdire.
+  await enTest.getByRole('button', { name: 'Déployer en prod' }).click();
+  const prod = page.getByRole('dialog', { name: 'Déployer en prod ?' });
+  await expect(prod.getByText('il reste des scénarios échoués ou à tester', { exact: false })).toBeVisible();
+  await prod.getByRole('button', { name: 'Oui, déployer en prod' }).click();
+  await expect(colonneBugs(page, 'Done').getByRole('article', { name: titre })).toBeVisible({ timeout: 15_000 });
 });

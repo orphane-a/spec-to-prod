@@ -126,7 +126,7 @@ Conséquences si rien ne change : des idées qui stagnent dans le backlog, des t
 ### 🟠 P1 : souhaitables
 
 - 🔔 Notifications (push ou email) quand un ticket est Bloqué, arrive en En test ou passe en Done.
-- ↩️ Retour arrière : renvoyer un ticket de En test vers En dev avec le retour de mes tests humains.
+- ↩️ Retour arrière : renvoyer un ticket de En test vers En dev avec le retour de mes tests humains. Livré le 4 décembre 2026 (lot 1, tâche A).
 - 🔗 Liens directs vers la pull request, les logs de tests et la préprod depuis la carte.
 - ✏️ Édition de la spec après génération, avec historique des versions.
 - 🗂️ Filtre par projet.
@@ -137,7 +137,7 @@ Conséquences si rien ne change : des idées qui stagnent dans le backlog, des t
 - 👥 Plusieurs utilisateurs et plusieurs espaces de travail.
 - 📥 Import d'issues GitHub dans le backlog.
 - 📈 Tableau de bord de métriques (temps par colonne, taux de blocage).
-- 🤝 Saisie des résultats des tests humains directement dans l'interface (réussi, échoué, commentaire).
+- 🤝 Saisie des résultats des tests humains directement dans l'interface (réussi, échoué, commentaire). Livré le 4 décembre 2026 (lot 1, tâche A).
 - 🌍 Plus de deux environnements (par exemple recette client).
 
 ## 📊 Métriques de succès
@@ -229,8 +229,8 @@ Chaque question porte un choix par défaut, retenu pour avancer tant que la rép
 - 🖱️ Glisser déposer : absent en v1. Seuls les boutons font avancer un ticket, ce qui rend tout saut de colonne impossible.
 - 🔄 Relance d'un ticket bloqué : un bouton Relancer, toujours manuel ; en dev, la boucle repart avec un compteur d'itérations remis à zéro.
 - ✅ Colonne Done : n'affiche que les tickets mis en ligne depuis 7 jours au plus (date de déploiement, à défaut dernière modification). Les plus anciens restent en base, simplement masqués du tableau.
-- 🧪 Scénarios de test : au moins deux (cas nominal et cas d'erreur) pour passer en En test ; ils se cochent seulement pendant la phase de test.
-- ↩️ Retour de En test vers En dev : reporté, il fait partie des exigences P1.
+- 🧪 Scénarios de test : au moins deux (cas nominal et cas d'erreur) pour passer en En test ; ils se cochent seulement pendant la phase de test. Depuis le 4 décembre 2026, ils portent un résultat (voir « Recette et renvoi en dev »).
+- ↩️ Retour de En test vers En dev : reporté, il fait partie des exigences P1. Livré le 4 décembre 2026, voir « Recette et renvoi en dev ».
 - 💾 SQLite passe par le module node:sqlite intégré à Node, car la politique de sécurité Windows bloque les modules natifs comme better-sqlite3.
 - 📥 Reprise des anciens kanbans en artefact (Optivie, Elections 2027 devenu Demandez le programme) : les colonnes En test IA et En test Anne vont toutes deux dans En test, les cartes supprimées ne sont pas reprises, l'historique de chaque carte devient son journal. Le projet AMLF est retiré.
 - 🗑️ Suppression d'un ticket : possible dans toutes les colonnes, Bloqué et Done compris, mais refusée tant qu'un run tourne (spec, design, dev, préprod ou déploiement), pour ne pas couper un déploiement ni recevoir un webhook pour un ticket disparu. La modification reste réservée au backlog. Supprimer un ticket efface son journal, ses scénarios et ses runs, mais ne touche ni à sa branche GitHub ni à ce qui est déjà en ligne. 18 novembre 2026.
@@ -260,6 +260,19 @@ Chaque question porte un choix par défaut, retenu pour avancer tant que la rép
   3. La suite ne change pas : même boucle de tests, même maximum d'itérations (5), au moins deux scénarios (rejouer le bug, vérifier le cas voisin), mise en prod seulement après votre confirmation.
   4. Pendant le dev d'un ticket, l'agent de test exploratoire signale les anomalies hors du périmètre par un webhook signé (/relais/webhooks/bug). Le bug arrive dans le backlog du même projet et ne démarre jamais seul. Un doublon (même titre, même ticket d'origine) est ignoré, et un ticket ne peut pas avoir plus de 10 bugs ouverts signalés ainsi.
   5. La fiche d'un bug n'a ni onglet Spec ni onglet Design. Le glisser déposer suit les mêmes règles, et une carte ne se dépose que dans sa propre ligne.
+
+- 🔁 Recette et renvoi en dev (4 décembre 2026, lot 1, tâche A). Un ticket En test dont la recette échoue repart en dev par le bouton « Renvoyer en dev », sur la carte et dans la fiche. C'est un nouveau passage manuel, le seul retour en arrière, valable pour les fonctionnalités et les bugs. Valeurs par défaut retenues :
+  1. Chaque scénario a un résultat (à tester, réussi, échoué) et une observation facultative de 1 000 caractères au plus. Ils se saisissent seulement en colonne En test. La migration 009 change un scénario coché en réussi, les autres en à tester ; l'import des anciens kanbans fait de même.
+  2. Seul un changement de résultat va au journal ; une observation modifiée n'y va pas, pour ne pas le noyer.
+  3. La note libre (5 000 caractères au plus) s'enregistre en brouillon côté serveur quand on quitte le champ, et avant d'ouvrir la confirmation du renvoi.
+  4. La version de préprod est enregistrée sur le ticket à la réception de PREPROD_DEPLOYEE. Les tickets déjà En test au moment de la migration affichent « version inconnue ».
+  5. Une note QA (date, version testée, note libre, copie figée des scénarios, décision) est enregistrée par la machine à états au renvoi en dev et à la mise en prod, dans la même transaction que le ticket. Elle ne se modifie pas et ne se supprime qu'avec son ticket. L'onglet Scénarios affiche l'historique, de la plus récente à la plus ancienne, dans toutes les colonnes.
+  6. Le renvoi exige une confirmation, aucun run en cours, un ticket non bloqué, et au moins un scénario échoué ou une note libre. Il remet l'itération à 0 et les contrôles en attente, efface les scénarios du ticket après leur copie dans la note QA, et lance le dev sur la même branche (quota Claude consommé, la confirmation le dit).
+  7. Sur la carte, le bouton « Renvoyer en dev » n'apparaît que quand le renvoi est possible ; dans la fiche, il reste visible mais grisé, avec l'explication.
+  8. Le retour de recette part dans la charge du dev (ticket.retourRecette : version testée, note, scénarios échoués avec leur observation) tant que le ticket n'est pas revenu En test, donc aussi après un Relancer. Sa taille est vérifiée avant d'accepter le renvoi, avec la même marge que les corrections et les commentaires.
+  9. La confirmation de mise en prod avertit s'il reste des scénarios échoués ou à tester, sans interdire.
+  10. En attendant la tâche C, la règle « une seule préprod par projet » reste en place : la préprod est libérée pendant la correction.
+  11. Le prompt taches-cloud/dev.md décrit la reprise : branche et pull request déjà présentes, un test qui reproduit chaque échec avant de le corriger, un scénario « Vérifier : <objectif> » par point échoué. Il est à recopier dans la tâche cloud sur claude.ai.
 
 **Décisions prises pour la connexion à Claude** 🔌
 
