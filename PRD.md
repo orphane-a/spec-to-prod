@@ -274,6 +274,14 @@ Chaque question porte un choix par défaut, retenu pour avancer tant que la rép
   10. En attendant la tâche C, la règle « une seule préprod par projet » reste en place : la préprod est libérée pendant la correction.
   11. Le prompt taches-cloud/dev.md décrit la reprise : branche et pull request déjà présentes, un test qui reproduit chaque échec avant de le corriger, un scénario « Vérifier : <objectif> » par point échoué. Il est à recopier dans la tâche cloud sur claude.ai.
 
+- 🔗 Numéro et lien direct d'un ticket (4 décembre 2026, lot 1, tâche B). Valeurs par défaut retenues :
+  1. Le numéro affiché (#12) est l'identifiant du ticket en base, sur chaque carte (Bloquée et Done comprises) et dans le titre de la fiche.
+  2. L'adresse porte ?ticket=<id> tant que la fiche est ouverte, et aussi pendant une fenêtre ouverte depuis elle (modification, suppression, renvoi en dev). Les onglets de la fiche ne changent pas l'adresse : un lien ouvre toujours l'onglet Description.
+  3. Ouvrir une fiche ajoute une étape à l'historique du navigateur, la fermer la retire : le bouton retour ferme la fiche, le bouton suivant la rouvre.
+  4. Le paramètre survit à l'écran de connexion. Un numéro mal formé est ignoré ; un numéro inconnu ou supprimé affiche « Ce ticket n'existe pas ou a été supprimé. ».
+  5. Un ticket Done masqué du tableau (plus de 7 jours) reste accessible par son lien, car le serveur envoie tous les tickets et seul le tableau les masque.
+  6. « Copier le lien » utilise le presse papiers du navigateur ; s'il est refusé, le lien s'affiche dans un champ prêt à copier.
+
 **Décisions prises pour la connexion à Claude** 🔌
 
 - 🎨 Étape design : elle fait partie de En conception. La spec prête lance seule le design, mais il est facultatif : Lancer le dev exige seulement la spec. Un ticket avec une spec mais sans design propose Lancer le design et Lancer le dev.
