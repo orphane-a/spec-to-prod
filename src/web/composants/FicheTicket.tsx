@@ -11,6 +11,7 @@ import type { OngletFiche } from './Carte';
 import { Commentaires } from './Commentaires';
 import { EditeurCorrection } from './EditeurCorrection';
 import { Fenetre } from './Fenetre';
+import { lienTicket } from '../lien';
 import { Recette } from './Recette';
 
 interface Props {
@@ -53,11 +54,12 @@ export function FicheTicket({ ticket, projet, ongletInitial, fermer, modifier, s
   }
 
   return (
-    <Fenetre titre={ticket.titre} fermer={fermer} variante="panneau">
+    <Fenetre titre={`#${ticket.id} ${ticket.titre}`} fermer={fermer} variante="panneau">
       <div className="meta">
         {projet && <span className="etiquette">{projet}</span>}
         <span className="etiquette">{definitionColonne(ticket.colonne).libelle}</span>
         {ticket.branche && <span className="branche">Branche {ticket.branche}</span>}
+        <CopierLien id={ticket.id} />
       </div>
 
       {ticket.blocage && (
@@ -106,6 +108,38 @@ export function FicheTicket({ ticket, projet, ongletInitial, fermer, modifier, s
         {onglet === 'journal' && <Journal ticket={ticket} />}
       </div>
     </Fenetre>
+  );
+}
+
+/** Copie le lien direct de la fiche. Si le presse papiers est refusé, le lien s'affiche, prêt à copier. */
+function CopierLien({ id }: { id: number }) {
+  const [etat, setEtat] = useState<'attente' | 'copie' | 'refus'>('attente');
+  const lien = lienTicket(window.location.origin, window.location.pathname + window.location.search, id);
+
+  async function copier() {
+    try {
+      await navigator.clipboard.writeText(lien);
+      setEtat('copie');
+    } catch {
+      setEtat('refus');
+    }
+  }
+
+  return (
+    <span className="copier-lien">
+      <button type="button" className="bouton bouton-contour" onClick={copier}>
+        Copier le lien
+      </button>
+      <span role="status" className="texte-petit">
+        {etat === 'copie' ? 'Lien copié.' : ''}
+      </span>
+      {etat === 'refus' && (
+        <label className="texte-petit">
+          Copiez ce lien :{' '}
+          <input readOnly value={lien} autoFocus onFocus={(e) => e.currentTarget.select()} />
+        </label>
+      )}
+    </span>
   );
 }
 

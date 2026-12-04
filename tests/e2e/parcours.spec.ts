@@ -399,3 +399,63 @@ test('une recette en échec renvoie le ticket en dev, puis une nouvelle recette 
   await prod.getByRole('button', { name: 'Oui, déployer en prod' }).click();
   await expect(colonneBugs(page, 'Done').getByRole('article', { name: titre })).toBeVisible({ timeout: 15_000 });
 });
+
+test('le lien d’un ticket ouvre sa fiche, survit au rechargement et se ferme par le bouton retour', async ({ page, context }) => {
+  await page.goto('/');
+  const titre = 'Lien direct vers une fiche';
+  const carte = await ajouterTicket(page, titre, 'Pour partager un ticket.');
+  const numero = (await carte.locator('.numero-ticket').textContent())!;
+  expect(numero).toMatch(/^#\d+$/);
+  const id = numero.slice(1);
+
+  // Ouvrir la fiche met le numéro dans l'adresse, et dans le titre de la fiche.
+  await carte.getByRole('button', { name: titre }).click();
+  const fiche = page.getByRole('dialog', { name: `#${id} ${titre}` });
+  await expect(fiche).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`\\?ticket=${id}$`));
+
+  // Recharger garde la fiche ouverte.
+  await page.reload();
+  await expect(fiche).toBeVisible();
+
+  // Copier le lien.
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await fiche.getByRole('button', { name: 'Copier le lien' }).click();
+  await expect(fiche.getByText('Lien copié.')).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(new RegExp(`/\\?ticket=${id}$`));
+
+  // Fermer retire le numéro de l'adresse.
+  await fiche.getByRole('button', { name: 'Fermer' }).click();
+  await expect(fiche).toBeHidden();
+  await expect(page).not.toHaveURL(/ticket=/);
+
+  // Le bouton retour du navigateur ferme la fiche.
+  await carte.getByRole('button', { name: titre }).click();
+  await expect(fiche).toBeVisible();
+  await page.goBack();
+  await expect(fiche).toBeHidden();
+  await expect(page).not.toHaveURL(/ticket=/);
+  await expect(carte).toBeVisible();
+});
+
+test('un numéro de ticket inconnu affiche un message clair', async ({ page }) => {
+  await page.goto('/?ticket=987654');
+  const fenetre = page.getByRole('dialog', { name: 'Ticket introuvable' });
+  await expect(fenetre.getByText('Ce ticket n’existe pas ou a été supprimé.')).toBeVisible();
+  await fenetre.getByRole('button', { name: 'Fermer' }).click();
+  await expect(page).not.toHaveURL(/ticket=/);
+});
+
+test('connexion : le lien d’un ticket ouvre sa fiche après la connexion, aussi sur téléphone', async ({ page }) => {
+  // Le ticket est créé par l'API, avec une session à part.
+  const api = await page.context().request;
+  await api.post('/api/connexion', { data: { motDePasse: MOT_DE_PASSE } });
+  const ticket = await (await api.post('/api/tickets', { data: { titre: 'Ouvert depuis un lien', description: '' } })).json();
+  await api.post('/api/deconnexion');
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(`/?ticket=${ticket.id}`);
+  await page.getByLabel('Mot de passe').fill(MOT_DE_PASSE);
+  await page.getByRole('button', { name: 'Se connecter' }).click();
+  await expect(page.getByRole('dialog', { name: `#${ticket.id} Ouvert depuis un lien` })).toBeVisible();
+});
