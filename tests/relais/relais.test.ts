@@ -182,6 +182,27 @@ describe('mode simulé de bout en bout', () => {
     expect(t.nature).toBe('bug');
   });
 
+  it('rejoue une reprise : renvoi en dev, nouvelle préprod et scénario qui vérifie le point échoué', async () => {
+    const app = creerAppSimulee();
+    const r = await app.serveur.inject({
+      method: 'POST',
+      url: '/api/tickets',
+      payload: { titre: 'Date décalée', description: 'La date a un jour de retard.', projetId: 3, nature: 'bug' },
+    });
+    const id = r.json().id as number;
+    await agirSur(app, id, 'lancer-correction');
+    let t = await attendre(app, id, (x) => x.colonne === 'test');
+    const premiereVersion = t.versionPreprod;
+    expect(premiereVersion).toBeTruthy();
+
+    await app.serveur.inject({ method: 'PATCH', url: `/api/tickets/${id}/scenarios/1`, payload: { resultat: 'echoue', observation: 'Toujours un jour de retard.' } });
+    expect((await agirSur(app, id, 'renvoyer-en-dev', { confirmation: true })).statusCode).toBe(200);
+    t = await attendre(app, id, (x) => x.colonne === 'test');
+    expect(t.scenarios[0]).toMatchObject({ objectif: 'Vérifier : Rejouer le bug', resultat: 'a_tester' });
+    expect(t.notesQa).toHaveLength(1);
+    expect(t.notesQa[0]).toMatchObject({ decision: 'renvoi_dev', version: premiereVersion });
+  });
+
   it('#simu:bug-trouve : l’agent de test signale un bug qui attend dans le backlog', async () => {
     const app = creerAppSimulee();
     const id = await nouveauTicket(app, 'Idée #simu:bug-trouve');
