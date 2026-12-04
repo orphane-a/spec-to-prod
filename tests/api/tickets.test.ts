@@ -15,7 +15,7 @@ afterEach(async () => {
 describe('projets et quota', () => {
   it('liste les projets de départ', async () => {
     const r = await app.serveur.inject('/api/projets');
-    expect(r.json().map((p: { nom: string }) => p.nom)).toEqual(['Demandez le programme', 'Interface JDR', 'Optivie']);
+    expect(r.json().map((p: { nom: string }) => p.nom)).toEqual(['Briauthé', 'Demandez le programme', 'Interface JDR', 'Optivie']);
   });
 
   it('renvoie le quota initial', async () => {
