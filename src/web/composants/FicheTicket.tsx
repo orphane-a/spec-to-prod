@@ -13,6 +13,7 @@ import { EditeurCorrection } from './EditeurCorrection';
 import { Fenetre } from './Fenetre';
 import { lienTicket } from '../lien';
 import { Recette } from './Recette';
+import { CHOIX_PRIORITE, type Priorite } from '../../domaine/tri';
 
 interface Props {
   ticket: Ticket;
@@ -61,6 +62,7 @@ export function FicheTicket({ ticket, projet, ongletInitial, fermer, modifier, s
         {ticket.branche && <span className="branche">Branche {ticket.branche}</span>}
         <CopierLien id={ticket.id} />
       </div>
+      <ChoixPriorite ticket={ticket} remplacer={remplacer} />
 
       {ticket.blocage && (
         <p className="message-erreur" role="status">
@@ -108,6 +110,44 @@ export function FicheTicket({ ticket, projet, ongletInitial, fermer, modifier, s
         {onglet === 'journal' && <Journal ticket={ticket} />}
       </div>
     </Fenetre>
+  );
+}
+
+/** Priorité, modifiable dans toutes les colonnes : ce n'est pas une transition. */
+function ChoixPriorite({ ticket, remplacer }: { ticket: Ticket; remplacer: (ticket: Ticket) => void }) {
+  const [envoi, setEnvoi] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+
+  async function changer(valeur: Priorite | null) {
+    setEnvoi(true);
+    setErreur(null);
+    try {
+      remplacer(await api.changerPriorite(ticket.id, valeur));
+    } catch (e) {
+      setErreur(e instanceof Error ? e.message : 'Priorité non enregistrée.');
+    } finally {
+      setEnvoi(false);
+    }
+  }
+
+  return (
+    <div className="choix-priorite">
+      <label>
+        Priorité{' '}
+        <select value={ticket.priorite ?? ''} disabled={envoi} onChange={(e) => void changer((e.target.value || null) as Priorite | null)}>
+          {CHOIX_PRIORITE.map((c) => (
+            <option key={c.libelle} value={c.valeur ?? ''}>
+              {c.libelle}
+            </option>
+          ))}
+        </select>
+      </label>
+      {erreur && (
+        <p className="message-erreur" role="alert">
+          {erreur}
+        </p>
+      )}
+    </div>
   );
 }
 

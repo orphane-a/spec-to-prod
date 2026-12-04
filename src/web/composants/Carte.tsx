@@ -1,6 +1,8 @@
+import type { DragEvent } from 'react';
 import type { ControlesDev, EtapesDeploiement, EtatControle, Ticket } from '../../domaine/types';
 import { actionsDisponibles } from '../../domaine/machine-etats';
 import { compterResultats, type CompteRecette } from '../../domaine/recette';
+import { LIBELLES_PRIORITE, type Position } from '../../domaine/tri';
 import { formaterHeure, formaterJour, pluriel } from '../format';
 import { IconeAlerte, IconeCercle, IconeCoche, IconeCroix, IconePersonne, IconeRotation } from './Icones';
 
@@ -24,15 +26,43 @@ interface Props {
   glissee: boolean;
   commencerGlisser: () => void;
   finirGlisser: () => void;
+  /** Boutons du backlog : absents quand la carte est déjà en haut ou en bas de son groupe. */
+  monter?: () => void;
+  descendre?: () => void;
+  /** Dépôt d'une autre carte du backlog sur celle ci, pour changer l'ordre. */
+  rangement?: Rangement;
+}
+
+/** Ce que la carte doit savoir quand une autre carte du backlog est glissée au dessus d'elle. */
+export interface Rangement {
+  /** null quand aucune carte de son backlog n'est glissée. */
+  verdict: { ok: true } | { ok: false; message: string } | null;
+  survol: Position | null;
+  survoler: (position: Position) => void;
+  quitter: () => void;
+  deposer: (position: Position) => void;
 }
 
 /** Enveloppe glissable : un ticket terminé ou en cours d'action ne se déplace pas. */
 export function Carte(props: Props) {
-  const { ticket, occupe, glissee } = props;
+  const { ticket, occupe, glissee, rangement } = props;
   const deplacable = ticket.colonne !== 'done' && !occupe;
+  const verdict = rangement?.verdict ?? null;
+
+  // Moitié haute de la carte : avant elle ; moitié basse : après.
+  const position = (e: DragEvent): Position => {
+    const cadre = e.currentTarget.getBoundingClientRect();
+    return e.clientY < cadre.top + cadre.height / 2 ? 'avant' : 'apres';
+  };
+
+  const classes = ['carte-deplacable'];
+  if (deplacable) classes.push('actif');
+  if (glissee) classes.push('glissee');
+  if (verdict?.ok && rangement?.survol) classes.push(`rang-${rangement.survol}`);
+
   return (
     <div
-      className={`carte-deplacable${deplacable ? ' actif' : ''}${glissee ? ' glissee' : ''}`}
+      className={classes.join(' ')}
       draggable={deplacable}
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = 'move';
@@ -40,8 +70,61 @@ export function Carte(props: Props) {
         props.commencerGlisser();
       }}
       onDragEnd={props.finirGlisser}
+      onDragOver={(e) => {
+        if (!rangement || !verdict || glissee) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = verdict.ok ? 'move' : 'none';
+        rangement.survoler(position(e));
+      }}
+      onDragLeave={(e) => {
+        if (!rangement || e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+        rangement.quitter();
+      }}
+      onDrop={(e) => {
+        if (!rangement || !verdict || glissee) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (verdict.ok) rangement.deposer(position(e));
+        else rangement.quitter();
+      }}
     >
+      {verdict && !verdict.ok && rangement?.survol && (
+        <p className="depot-message" role="status">
+          {verdict.message}
+        </p>
+      )}
       <ContenuCarte {...props} />
+    </div>
+  );
+}
+
+/** Projet et priorité : la priorité est toujours écrite, la couleur ne la porte jamais seule. */
+function Etiquettes({ ticket, projet }: Props) {
+  if (!projet && !ticket.priorite) return null;
+  return (
+    <span className="etiquettes">
+      {projet && <span className="etiquette">{projet}</span>}
+      {ticket.priorite && <span className={`etiquette priorite priorite-${ticket.priorite}`}>{LIBELLES_PRIORITE[ticket.priorite]}</span>}
+    </span>
+  );
+}
+
+/** Monter et Descendre : l'ordre du backlog au clavier et sur téléphone. */
+function Ranger({ ticket, monter, descendre }: Props) {
+  if (!monter && !descendre) return null;
+  return (
+    <div className="ranger">
+      {monter && (
+        <button type="button" id={`monter-${ticket.id}`} className="bouton bouton-contour" aria-label={`Monter « ${ticket.titre} »`} onClick={monter}>
+          Monter
+        </button>
+      )}
+      {descendre && (
+        <button type="button" id={`descendre-${ticket.id}`} className="bouton bouton-contour" aria-label={`Descendre « ${ticket.titre} »`} onClick={descendre}>
+          Descendre
+        </button>
+      )}
     </div>
   );
 }
@@ -54,8 +137,9 @@ function ContenuCarte(props: Props) {
   return (
     <article className="carte" aria-label={ticket.titre}>
       <Titre {...props} />
-      {props.projet && <span className="etiquette">{props.projet}</span>}
+      <Etiquettes {...props} />
       <Corps {...props} />
+      <Ranger {...props} />
     </article>
   );
 }
@@ -274,7 +358,7 @@ function CarteBloquee(props: Props) {
   return (
     <article className="carte bloquee" aria-label={`${ticket.titre}, bloqué`}>
       <Titre {...props} />
-      {props.projet && <span className="etiquette">{props.projet}</span>}
+      <Etiquettes {...props} />
       <p className="statut bloque">
         <IconeAlerte />
         <span>Bloqué : {blocage.motif.replace(/\.$/, '')}.</span>
@@ -290,11 +374,13 @@ function CarteBloquee(props: Props) {
       <button type="button" className="bouton bouton-contour" onClick={() => props.ouvrir('journal')}>
         Ouvrir le journal
       </button>
+      <Ranger {...props} />
     </article>
   );
 }
 
-function CarteDone({ ticket, projet, ouvrir }: Props) {
+function CarteDone(props: Props) {
+  const { ticket, projet, ouvrir } = props;
   return (
     <article className="carte compacte" aria-label={ticket.titre}>
       <h3 className="carte-titre">
@@ -309,6 +395,7 @@ function CarteDone({ ticket, projet, ouvrir }: Props) {
           .join(', ')}
         {ticket.versionDeployee ? ` (${ticket.versionDeployee})` : ''}
       </p>
+      {ticket.priorite && <Etiquettes {...props} projet={null} />}
     </article>
   );
 }

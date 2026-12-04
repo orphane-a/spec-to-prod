@@ -282,6 +282,16 @@ Chaque question porte un choix par défaut, retenu pour avancer tant que la rép
   5. Un ticket Done masqué du tableau (plus de 7 jours) reste accessible par son lien, car le serveur envoie tous les tickets et seul le tableau les masque.
   6. « Copier le lien » utilise le presse papiers du navigateur ; s'il est refusé, le lien s'affiche dans un champ prêt à copier.
 
+- 🎯 Priorité et ordre du backlog (4 décembre 2026, lot 1, tâche D). Valeurs par défaut retenues :
+  1. Un groupe, c'est une ligne (fonctionnalités ou bugs) et une priorité. Le glisser déposer et les boutons Monter et Descendre ne déplacent une carte qu'à l'intérieur de son groupe. Un dépôt sur une carte d'un autre groupe affiche « Changez d'abord la priorité. » et ne change rien.
+  2. Une carte déposée sur la moitié haute d'une autre se place avant elle, sur la moitié basse après elle. Un dépôt dans le vide de la colonne ne change rien.
+  3. Monter et Descendre n'apparaissent que si la carte a un voisin dans son groupe, parmi les cartes affichées (le filtre par projet compte). Le focus reste sur la carte déplacée.
+  4. Changer la priorité envoie le ticket en bas de son nouveau groupe et écrit « Priorité changée : haute. » ou « Priorité retirée. » au journal. Changer l'ordre n'écrit rien au journal et ne change pas la date de modification.
+  5. Un ticket dont on change la nature (fonctionnalité ou bug) passe en bas de son nouveau groupe. Les autres modifications ne changent pas sa place.
+  6. Le formulaire de modification ne porte pas la priorité : elle se change depuis la fiche, dans toutes les colonnes. Le formulaire de création la propose, « Aucune » par défaut.
+  7. La migration 010 donne aux tickets existants aucune priorité et un rang qui reprend l'ordre affiché jusqu'ici (dernière modification en haut).
+  8. Couleurs de la priorité : rouge pour haute, ambre pour moyenne, blanc bordé pour basse, toujours avec le texte « Priorité haute », « Priorité moyenne » ou « Priorité basse ».
+
 **Décisions prises pour la connexion à Claude** 🔌
 
 - 🎨 Étape design : elle fait partie de En conception. La spec prête lance seule le design, mais il est facultatif : Lancer le dev exige seulement la spec. Un ticket avec une spec mais sans design propose Lancer le design et Lancer le dev.
