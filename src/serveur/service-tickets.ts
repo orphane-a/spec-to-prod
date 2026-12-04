@@ -1,8 +1,9 @@
-import type { ZodType } from 'zod';
+import { z, type ZodType } from 'zod';
 import { commentaireSaisieSchema, commentairesATransmettre, detailJournalAjout, detailJournalTransmission, relanceParCommentaires } from '../domaine/commentaires';
 import { correctionDesignSchema, correctionSpecSchema, detailJournalDesign, detailJournalSpec, refusCorrection } from '../domaine/correction-manuelle';
 import { estModifiable, estSupprimable, transition } from '../domaine/machine-etats';
 import { brouillonQaSchema, retourRecette, saisieResultatSchema } from '../domaine/recette';
+import { detailJournalPriorite, MESSAGE_AUTRE_GROUPE, PRIORITES, reordonner } from '../domaine/tri';
 import type { Acteur, Commentaire, Effet, Evenement, Nature, Ticket } from '../domaine/types';
 import type { Depots, SaisieTicket } from './base/depots';
 import type { Diffuseur } from './diffuseur';
@@ -26,6 +27,12 @@ const MESSAGE_CORRECTION_TROP_LONGUE = 'La spec et le design réunis sont trop l
 /** Commentaires en attente, sous la forme où ils partent dans la charge de la session. */
 const enAttente = (commentaires: Commentaire[]) =>
   commentaires.filter((c) => c.prisEnCompteLe === null).map(({ sujet, texte, creeLe }) => ({ sujet, texte, le: creeLe }));
+
+const prioriteSchema = z.object({ priorite: z.enum(PRIORITES, 'Choisissez haute, moyenne, basse ou aucune.').nullable() });
+const ordreSchema = z.object({
+  cible: z.number('Indiquez le ticket voisin.').int().positive(),
+  position: z.enum(['avant', 'apres'], 'Indiquez avant ou après.'),
+});
 
 const LIBELLES_RESULTAT = { a_tester: 'à tester', reussi: 'réussi', echoue: 'échoué' } as const;
 
@@ -83,6 +90,33 @@ export class ServiceTickets {
     this.depots.tickets.journaliser(id, [{ type: 'action', detail: 'Ticket modifié.' }], maintenant);
     this.diffuseur.publier({ type: 'ticket', ticket: modifie });
     return modifie;
+  }
+
+  /** Priorité modifiable dans toutes les colonnes. Ce n'est pas une transition : ni colonne, ni run. */
+  changerPriorite(id: number, corps: unknown): Ticket {
+    const { priorite } = validerCorrection(prioriteSchema, corps);
+    const ticket = this.lire(id);
+    if (ticket.priorite === priorite) return ticket;
+    const maintenant = this.horloge();
+    const modifie = this.depots.tickets.changerPriorite(id, priorite, maintenant, { type: 'action', detail: detailJournalPriorite(priorite) });
+    this.diffuseur.publier({ type: 'ticket', ticket: modifie });
+    return modifie;
+  }
+
+  /** Place un ticket du backlog avant ou après un autre de son groupe. Renvoie les tickets du groupe dans leur nouvel ordre. */
+  ordonner(id: number, corps: unknown): Ticket[] {
+    const { cible, position } = validerCorrection(ordreSchema, corps);
+    this.lire(id);
+    this.lire(cible);
+    const tickets = this.depots.tickets.lister();
+    const resultat = reordonner(tickets, id, cible, position);
+    if (!resultat.ok) {
+      throw new ErreurMetier(409, resultat.message === MESSAGE_AUTRE_GROUPE ? 'AUTRE_GROUPE' : 'ORDRE_REFUSE', resultat.message);
+    }
+    this.depots.tickets.ordonner(resultat.ordre);
+    const groupe = resultat.ordre.map((i) => this.lire(i));
+    for (const ticket of groupe) this.diffuseur.publier({ type: 'ticket', ticket });
+    return groupe;
   }
 
   /**

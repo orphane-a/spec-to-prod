@@ -4,6 +4,7 @@ import { resultatDepot, type ActionDepot } from '../domaine/glisser-deposer';
 import type { Nature, Ticket } from '../domaine/types';
 import { api, type Action } from './api';
 import { compterResultats } from '../domaine/recette';
+import { MESSAGE_AUTRE_GROUPE, memeGroupe, trier, voisinDansGroupe, type Position } from '../domaine/tri';
 import { Carte, resumeRecette, type OngletFiche } from './composants/Carte';
 import { Colonne } from './composants/Colonne';
 import { Confirmation } from './composants/Confirmation';
@@ -48,6 +49,8 @@ export function App() {
   const [glisseId, setGlisseId] = useState<number | null>(null);
   /** Colonne survolée pendant un glisser, dans sa ligne : `fonctionnalite:dev` ou `bug:dev`. */
   const [survol, setSurvol] = useState<string | null>(null);
+  /** Carte du backlog survolée pendant un glisser, et la moitié visée : avant ou après elle. */
+  const [rangSurvol, setRangSurvol] = useState<{ id: number; position: Position } | null>(null);
 
   const nomProjet = (id: number | null) => projets.find((p) => p.id === id)?.nom ?? null;
   const ticketPar = (id: number) => tickets.find((t) => t.id === id);
@@ -94,6 +97,32 @@ export function App() {
   function finGlisser() {
     setGlisseId(null);
     setSurvol(null);
+    setRangSurvol(null);
+  }
+
+  /**
+   * Change l'ordre du backlog : le serveur renvoie le groupe dans son nouvel ordre.
+   * `focus` garde le clavier sur la carte déplacée, sur le bouton encore présent.
+   */
+  async function ordonner(ticket: Ticket, cible: Ticket, position: Position, focus?: 'monter' | 'descendre') {
+    setErreurAction(null);
+    try {
+      for (const t of await api.ordonner(ticket.id, cible.id, position)) remplacer(t);
+      if (focus) {
+        requestAnimationFrame(() => {
+          const autre = focus === 'monter' ? 'descendre' : 'monter';
+          (document.getElementById(`${focus}-${ticket.id}`) ?? document.getElementById(`${autre}-${ticket.id}`))?.focus();
+        });
+      }
+    } catch (e) {
+      setErreurAction(`${ticket.titre} : ${e instanceof Error ? e.message : 'ordre impossible à changer.'}`);
+    }
+  }
+
+  /** Verdict d'un dépôt de la carte glissée sur une carte du backlog de sa ligne. */
+  function verdictRang(cible: Ticket): { ok: true } | { ok: false; message: string } | null {
+    if (!glisse || glisse.colonne !== 'backlog' || cible.colonne !== 'backlog' || glisse.nature !== cible.nature) return null;
+    return memeGroupe(glisse, cible) ? { ok: true } : { ok: false, message: MESSAGE_AUTRE_GROUPE };
   }
 
   /** Un dépôt accepté déclenche la même décision que le bouton de la carte. */
@@ -113,7 +142,7 @@ export function App() {
   function colonnes(nature: Nature, contenus: Ticket[]) {
     const ligneBugs = nature === 'bug';
     return DEFINITIONS_COLONNES.map((definition, index) => {
-      const contenu = contenus.filter((t) => t.colonne === definition.id);
+      const contenu = trier(contenus.filter((t) => t.colonne === definition.id));
       const cle = `${nature}:${definition.id}`;
       const resultat = glisse && (glisse.nature === 'bug') === ligneBugs ? resultatDepot(glisse, definition.id) : null;
       return (
@@ -131,26 +160,50 @@ export function App() {
             deposer: () => glisse && resultat?.type === 'action' && deposer(glisse, resultat.action),
           }}
         >
-          {contenu.map((ticket) => (
-            <Carte
-              key={ticket.id}
-              ticket={ticket}
-              glissee={glisseId === ticket.id}
-              commencerGlisser={() => setGlisseId(ticket.id)}
-              finirGlisser={finGlisser}
-              projet={nomProjet(ticket.projetId)}
-              trouveSur={titreDe(ticket.trouveSur)}
-              occupe={occupes.has(ticket.id)}
-              ouvrir={(onglet) => setFenetre({ type: 'fiche', id: ticket.id, onglet: onglet ?? (ticket.blocage ? 'journal' : 'description') })}
-              lancerConception={() => agir(ticket, 'lancer-conception')}
-              lancerDesign={() => agir(ticket, 'lancer-design')}
-              lancerDev={() => agir(ticket, 'lancer-dev')}
-              lancerCorrection={() => agir(ticket, 'lancer-correction')}
-              demanderDeploiement={() => setFenetre({ type: 'deploiement', id: ticket.id })}
-              demanderRenvoi={() => setFenetre({ type: 'renvoi', id: ticket.id, depuisFiche: false })}
-              relancer={() => agir(ticket, 'relancer')}
-            />
-          ))}
+          {contenu.map((ticket) => {
+            const avant = voisinDansGroupe(contenu, ticket.id, 'monter');
+            const apres = voisinDansGroupe(contenu, ticket.id, 'descendre');
+            const verdict = verdictRang(ticket);
+            return (
+              <Carte
+                key={ticket.id}
+                ticket={ticket}
+                monter={avant ? () => void ordonner(ticket, avant, 'avant', 'monter') : undefined}
+                descendre={apres ? () => void ordonner(ticket, apres, 'apres', 'descendre') : undefined}
+                rangement={
+                  ticket.colonne === 'backlog'
+                    ? {
+                        verdict,
+                        survol: rangSurvol?.id === ticket.id ? rangSurvol.position : null,
+                        survoler: (position) => {
+                          if (rangSurvol?.id !== ticket.id || rangSurvol.position !== position) setRangSurvol({ id: ticket.id, position });
+                        },
+                        quitter: () => setRangSurvol((r) => (r?.id === ticket.id ? null : r)),
+                        deposer: (position) => {
+                          const g = glisse;
+                          finGlisser();
+                          if (g && g.id !== ticket.id) void ordonner(g, ticket, position);
+                        },
+                      }
+                    : undefined
+                }
+                glissee={glisseId === ticket.id}
+                commencerGlisser={() => setGlisseId(ticket.id)}
+                finirGlisser={finGlisser}
+                projet={nomProjet(ticket.projetId)}
+                trouveSur={titreDe(ticket.trouveSur)}
+                occupe={occupes.has(ticket.id)}
+                ouvrir={(onglet) => setFenetre({ type: 'fiche', id: ticket.id, onglet: onglet ?? (ticket.blocage ? 'journal' : 'description') })}
+                lancerConception={() => agir(ticket, 'lancer-conception')}
+                lancerDesign={() => agir(ticket, 'lancer-design')}
+                lancerDev={() => agir(ticket, 'lancer-dev')}
+                lancerCorrection={() => agir(ticket, 'lancer-correction')}
+                demanderDeploiement={() => setFenetre({ type: 'deploiement', id: ticket.id })}
+                demanderRenvoi={() => setFenetre({ type: 'renvoi', id: ticket.id, depuisFiche: false })}
+                relancer={() => agir(ticket, 'relancer')}
+              />
+            );
+          })}
         </Colonne>
       );
     });

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { NATURES, type Evenement } from '../../domaine/types';
+import { PRIORITES } from '../../domaine/tri';
 import type { Depots } from '../base/depots';
 import type { Diffuseur } from '../diffuseur';
 import { ErreurMaquette, POLITIQUE_MAQUETTE, pageErreurMaquette, type LecteurMaquette } from '../maquette';
@@ -12,10 +13,11 @@ const saisieSchema = z.object({
   description: z.string().trim().max(5000).default(''),
   projetId: z.number().int().positive().nullable().default(null),
   nature: z.enum(NATURES, 'Choisis fonctionnalité ou bug.').default('fonctionnalite'),
+  priorite: z.enum(PRIORITES, 'Choisissez haute, moyenne, basse ou aucune.').nullable().default(null),
 });
 
 /** En modification, une nature absente garde celle du ticket. */
-const modificationSchema = saisieSchema.extend({ nature: z.enum(NATURES, 'Choisis fonctionnalité ou bug.').optional() });
+const modificationSchema = saisieSchema.omit({ priorite: true }).extend({ nature: z.enum(NATURES, 'Choisis fonctionnalité ou bug.').optional() });
 
 const idSchema = z.object({ id: z.coerce.number().int().positive() });
 const commentaireParamsSchema = idSchema.extend({ commentaireId: z.coerce.number().int().positive() });
@@ -114,6 +116,11 @@ export function enregistrerRoutesApi(app: FastifyInstance, service: ServiceTicke
     const { id, action } = actionSchema.parse(requete.params);
     return service.agir(id, ACTIONS[action](requete.body));
   });
+
+  /** Priorité et ordre du backlog : ce ne sont pas des transitions. */
+  app.patch('/api/tickets/:id/priorite', async (requete) => service.changerPriorite(idSchema.parse(requete.params).id, requete.body));
+
+  app.patch('/api/tickets/:id/rang', async (requete) => service.ordonner(idSchema.parse(requete.params).id, requete.body));
 
   app.patch('/api/tickets/:id/scenarios/:ordre', async (requete) => {
     const { id, ordre } = scenarioParamsSchema.parse(requete.params);

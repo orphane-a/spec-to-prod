@@ -17,6 +17,7 @@ import type {
   Ticket,
   TypeRun,
 } from '../../domaine/types';
+import type { Priorite } from '../../domaine/tri';
 import type { TicketImporte } from '../import/kanban-artefact';
 import { enTransaction, type Base } from './connexion';
 
@@ -58,6 +59,8 @@ export interface SaisieTicket {
   description: string;
   projetId: number | null;
   nature: Nature;
+  /** Facultative. Absente en modification : la priorité se change à part, dans toutes les colonnes. */
+  priorite?: Priorite | null;
 }
 
 /** Provenance d'un ticket créé : fixée à la création, jamais modifiée ensuite. */
@@ -99,6 +102,8 @@ function versTicket(l: Ligne, scenarios: Ligne[], commentaires: Ligne[], notesQa
     origine: l.origine as Origine,
     trouveSur: l.trouve_sur === null ? null : Number(l.trouve_sur),
     colonne: l.colonne as Colonne,
+    priorite: (l.priorite as Priorite | null) ?? null,
+    rang: Number(l.rang),
     blocage: l.bloque_motif
       ? {
           motif: String(l.bloque_motif),
@@ -171,14 +176,16 @@ export class DepotTickets {
   creer(saisie: SaisieTicket, maintenant: string, provenance: Provenance = { origine: 'utilisatrice', trouveSur: null }): Ticket {
     const { lastInsertRowid } = this.base
       .prepare(
-        `INSERT INTO tickets (titre, description, projet_id, nature, origine, trouve_sur, colonne, iteration_max, controles_dev, etapes_deploiement, cree_le, modifie_le)
-         VALUES (?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?, ?, ?)`,
+        `INSERT INTO tickets (titre, description, projet_id, nature, priorite, rang, origine, trouve_sur, colonne, iteration_max, controles_dev, etapes_deploiement, cree_le, modifie_le)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'backlog', ?, ?, ?, ?, ?)`,
       )
       .run(
         saisie.titre,
         saisie.description,
         saisie.projetId,
         saisie.nature,
+        saisie.priorite ?? null,
+        this.rangEnBas(),
         provenance.origine,
         provenance.trouveSur,
         this.iterationMax,
@@ -195,15 +202,16 @@ export class DepotTickets {
     return enTransaction(this.base, () => {
       const { lastInsertRowid } = this.base
         .prepare(
-          `INSERT INTO tickets (titre, description, projet_id, colonne, spec_markdown, spec_version, branche, iteration, iteration_max,
+          `INSERT INTO tickets (titre, description, projet_id, colonne, rang, spec_markdown, spec_version, branche, iteration, iteration_max,
              controles_dev, etapes_deploiement, url_preprod, deploye_le, cree_le, modifie_le)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           t.titre,
           t.description,
           projetId,
           t.colonne,
+          this.rangEnBas(),
           t.spec,
           t.spec ? 1 : 0,
           t.branche,
@@ -232,11 +240,37 @@ export class DepotTickets {
     return this.base.prepare('SELECT 1 FROM tickets WHERE projet_id = ? AND titre = ?').get(projetId, titre) !== undefined;
   }
 
+  /** Le rang ne bouge pas, sauf si la nature change : le ticket passe alors en bas de son nouveau groupe. */
   modifier(id: number, saisie: SaisieTicket, maintenant: string): Ticket | null {
     this.base
-      .prepare('UPDATE tickets SET titre = ?, description = ?, projet_id = ?, nature = ?, modifie_le = ? WHERE id = ?')
-      .run(saisie.titre, saisie.description, saisie.projetId, saisie.nature, maintenant, id);
+      .prepare('UPDATE tickets SET titre = ?, description = ?, projet_id = ?, rang = CASE WHEN nature = ? THEN rang ELSE ? END, nature = ?, modifie_le = ? WHERE id = ?')
+      .run(saisie.titre, saisie.description, saisie.projetId, saisie.nature, this.rangEnBas(), saisie.nature, maintenant, id);
     return this.lire(id);
+  }
+
+  /** Rang qui place un ticket en bas de n'importe quel groupe du backlog. */
+  private rangEnBas(): number {
+    return Number((this.base.prepare('SELECT COALESCE(MAX(rang), 0) + 1 AS r FROM tickets').get() as Ligne).r);
+  }
+
+  /** Change la priorité sans toucher à la colonne : le ticket passe en bas de son nouveau groupe. */
+  changerPriorite(id: number, priorite: Priorite | null, maintenant: string, journal: EntreeJournal): Ticket {
+    return enTransaction(this.base, () => {
+      this.base.prepare('UPDATE tickets SET priorite = ?, rang = ?, modifie_le = ? WHERE id = ?').run(priorite, this.rangEnBas(), maintenant, id);
+      this.journaliserSansTransaction(id, [journal], maintenant);
+      return this.lire(id)!;
+    });
+  }
+
+  /**
+   * Nouvel ordre d'un groupe du backlog : rangs 1, 2, 3 dans l'ordre donné.
+   * Le rang ne compte qu'à l'intérieur d'un groupe, la priorité passe avant. Ni journal ni date de modification.
+   */
+  ordonner(ordre: readonly number[]): void {
+    enTransaction(this.base, () => {
+      const maj = this.base.prepare('UPDATE tickets SET rang = ? WHERE id = ?');
+      ordre.forEach((id, i) => maj.run(i + 1, id));
+    });
   }
 
   /** Autre ticket du projet qui occupe la préprod : en test, ou en cours de déploiement en préprod. */

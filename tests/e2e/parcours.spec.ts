@@ -31,12 +31,12 @@ async function resultat(fiche: Locator, objectif: string, choix: 'À tester' | '
   await expect(groupe.getByRole('radio', { name: choix })).toBeChecked();
 }
 
-async function ajouterTicket(page: Page, titre: string, description: string) {
+async function ajouterTicket(page: Page, titre: string, description: string, projet = 'Optivie') {
   await page.getByRole('button', { name: 'Ajouter un ticket' }).click();
   const fenetre = page.getByRole('dialog', { name: 'Ajouter un ticket au backlog' });
   await fenetre.getByLabel('Titre').fill(titre);
   await fenetre.getByLabel('Description').fill(description);
-  await fenetre.getByLabel('Projet').selectOption({ label: 'Optivie' });
+  await fenetre.getByLabel('Projet').selectOption({ label: projet });
   await fenetre.getByRole('button', { name: 'Ajouter au backlog' }).click();
   await expect(fenetre).toBeHidden();
   return colonne(page, 'Backlog').getByRole('article', { name: titre });
@@ -458,4 +458,75 @@ test('connexion : le lien d’un ticket ouvre sa fiche après la connexion, auss
   await page.getByLabel('Mot de passe').fill(MOT_DE_PASSE);
   await page.getByRole('button', { name: 'Se connecter' }).click();
   await expect(page.getByRole('dialog', { name: `#${ticket.id} Ouvert depuis un lien` })).toBeVisible();
+});
+
+/** Glisse une carte et la tient au dessus d'un point de la cible, par petits pas comme une vraie souris. */
+async function glisserSur(page: Page, carte: Locator, cible: Locator, hauteur: (h: number) => number) {
+  await carte.hover();
+  await page.mouse.down();
+  const boite = (await cible.boundingBox())!;
+  await page.mouse.move(boite.x + 30, boite.y + hauteur(boite.height), { steps: 6 });
+  await page.mouse.move(boite.x + 40, boite.y + hauteur(boite.height), { steps: 6 });
+}
+
+test('la priorité et l’ordre du backlog survivent au rechargement et à une modification', async ({ page }) => {
+  await page.goto('/');
+  const backlog = colonne(page, 'Backlog');
+  // Projet à part, filtré : un backlog court, sans défilement pendant le glisser.
+  const filtrer = () => page.getByRole('group', { name: 'Filtrer par projet' }).getByRole('button', { name: 'Briauthé' }).click();
+  await filtrer();
+  const [a, b, c] = ['Ordre A', 'Ordre B', 'Ordre C'];
+  for (const titre of [a, b, c]) await ajouterTicket(page, titre, 'Pour ranger le backlog', 'Briauthé');
+
+  /** Ordre de nos cartes dans le backlog, les tickets des autres parcours mis de côté. */
+  const ordre = async () => (await backlog.getByRole('article').evaluateAll((l) => l.map((e) => e.getAttribute('aria-label')))).filter((t) => t?.startsWith('Ordre '));
+  await expect.poll(ordre).toEqual([a, b, c]);
+
+  // Monter : le focus reste sur la carte déplacée.
+  await backlog.getByRole('button', { name: `Monter « ${c} »` }).click();
+  await expect.poll(ordre).toEqual([a, c, b]);
+  await expect(backlog.getByRole('button', { name: `Monter « ${c} »` })).toBeFocused();
+
+  // Glisser A sur la moitié basse de B : A passe après B.
+  await glisserSur(page, backlog.getByRole('article', { name: a }), backlog.getByRole('article', { name: b }), (h) => h - 10);
+  await page.mouse.up();
+  await expect.poll(ordre).toEqual([c, b, a]);
+
+  await page.reload();
+  await filtrer();
+  await expect.poll(ordre).toEqual([c, b, a]);
+
+  // Une modification ne change pas la place.
+  await backlog.getByRole('button', { name: b, exact: true }).click();
+  const fiche = page.getByRole('dialog', { name: `#${(await backlog.getByRole('article', { name: b }).locator('.numero-ticket').textContent())!.slice(1)} ${b}` });
+  await fiche.getByRole('button', { name: 'Modifier' }).click();
+  const modification = page.getByRole('dialog', { name: 'Modifier le ticket' });
+  await modification.getByLabel('Description').fill('Description modifiée');
+  await modification.getByRole('button', { name: 'Enregistrer' }).click();
+  await expect(modification).toBeHidden();
+  await fiche.getByRole('button', { name: 'Fermer' }).click();
+  await expect.poll(ordre).toEqual([c, b, a]);
+
+  // Priorité haute depuis la fiche : C passe en tête du backlog, avec le texte sur sa carte.
+  await backlog.getByRole('button', { name: c, exact: true }).click();
+  const ficheC = page.getByRole('dialog').filter({ hasText: 'Copier le lien' });
+  await ficheC.getByLabel('Priorité').selectOption({ label: 'Haute' });
+  await expect(backlog.getByRole('article', { name: c }).getByText('Priorité haute')).toBeVisible();
+  await ficheC.getByRole('button', { name: 'Fermer' }).click();
+  await expect(backlog.getByRole('article').first()).toHaveAttribute('aria-label', c);
+
+  // Un dépôt dans un autre groupe est refusé avec une explication.
+  await glisserSur(page, backlog.getByRole('article', { name: a }), backlog.getByRole('article', { name: c }), () => 14);
+  await expect(backlog.getByRole('status').filter({ hasText: 'Changez d’abord la priorité.' })).toBeVisible();
+  await page.mouse.up();
+  await expect.poll(ordre).toEqual([c, b, a]);
+
+  // Priorité choisie dès la création : le ticket arrive en bas de son groupe.
+  await page.getByRole('button', { name: 'Ajouter un ticket' }).click();
+  const ajout = page.getByRole('dialog', { name: 'Ajouter un ticket au backlog' });
+  await ajout.getByLabel('Titre').fill('Ordre D');
+  await ajout.getByLabel('Projet').selectOption({ label: 'Briauthé' });
+  await ajout.getByLabel('Priorité').selectOption({ label: 'Haute' });
+  await ajout.getByRole('button', { name: 'Ajouter au backlog' }).click();
+  await expect.poll(ordre).toEqual([c, 'Ordre D', b, a]);
 });

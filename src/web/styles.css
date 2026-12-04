@@ -1224,3 +1224,87 @@ dialog::backdrop {
   align-items: center;
   justify-content: space-between;
 }
+
+/* Priorité et ordre du backlog */
+.etiquettes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-self: flex-start;
+}
+
+.etiquette.priorite {
+  border: 1px solid transparent;
+}
+
+.etiquette.priorite-haute {
+  background: var(--rouge-fond);
+  color: var(--rouge-texte);
+  border-color: var(--rouge-bordure);
+}
+
+.etiquette.priorite-moyenne {
+  background: #fdf1d6;
+  color: #6b4a00;
+  border-color: rgba(242, 174, 27, 0.6);
+}
+
+.etiquette.priorite-basse {
+  background: var(--blanc);
+  color: var(--texte-secondaire);
+  border-color: var(--bordure-carte);
+}
+
+.ranger {
+  display: flex;
+  gap: 8px;
+}
+
+.ranger .bouton {
+  flex: 1;
+  min-height: 44px;
+}
+
+.carte-deplacable {
+  position: relative;
+}
+
+.carte-deplacable.rang-avant::before,
+.carte-deplacable.rang-apres::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--vert-eau);
+}
+
+.carte-deplacable.rang-avant::before {
+  top: -7px;
+}
+
+.carte-deplacable.rang-apres::after {
+  bottom: -7px;
+}
+
+.carte-deplacable > .depot-message {
+  margin-bottom: 6px;
+}
+
+.choix-priorite label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.choix-priorite select {
+  font: inherit;
+  min-height: 44px;
+  padding: 4px 8px;
+  border: 1.5px solid var(--gris-pointille);
+  border-radius: 6px;
+  background: var(--blanc);
+}

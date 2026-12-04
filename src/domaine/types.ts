@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Priorite } from './tri';
 
 export const COLONNES = ['backlog', 'conception', 'dev', 'test', 'deploiement', 'done'] as const;
 export type Colonne = (typeof COLONNES)[number];
@@ -107,6 +108,10 @@ export interface Ticket {
   /** Ticket dont le test exploratoire a trouvé ce bug. Null pour un ticket signalé à la main. */
   trouveSur: number | null;
   colonne: Colonne;
+  /** Priorité facultative : elle ordonne les cartes, ce n'est pas une transition. */
+  priorite: Priorite | null;
+  /** Rang manuel dans le backlog, à l'intérieur d'un groupe (nature et priorité). Plus petit en haut. */
+  rang: number;
   blocage: Blocage | null;
   runEnCours: TypeRun | null;
   spec: string | null;

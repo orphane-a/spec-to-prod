@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import type { Nature, Ticket } from '../../domaine/types';
 import type { Projet, SaisieTicket } from '../api';
+import { CHOIX_PRIORITE, type Priorite } from '../../domaine/tri';
 import { Fenetre } from './Fenetre';
 
 interface Props {
@@ -19,6 +20,7 @@ export function FormulaireTicket({ projets, ticket, projetParDefaut, nature: nat
   const [titre, setTitre] = useState(ticket?.titre ?? '');
   const [description, setDescription] = useState(ticket?.description ?? '');
   const [projetId, setProjetId] = useState<number | null>(ticket ? ticket.projetId : projetParDefaut);
+  const [priorite, setPriorite] = useState<Priorite | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
 
@@ -31,7 +33,7 @@ export function FormulaireTicket({ projets, ticket, projetParDefaut, nature: nat
     setEnvoi(true);
     setErreur(null);
     try {
-      await enregistrer({ titre: titre.trim(), description: description.trim(), projetId, nature });
+      await enregistrer({ titre: titre.trim(), description: description.trim(), projetId, nature, ...(ticket ? {} : { priorite }) });
     } catch (err) {
       setErreur(err instanceof Error ? err.message : 'Enregistrement impossible.');
       setEnvoi(false);
@@ -66,6 +68,18 @@ export function FormulaireTicket({ projets, ticket, projetParDefaut, nature: nat
             ))}
           </select>
         </label>
+        {!ticket && (
+          <label className="champ">
+            Priorité
+            <select value={priorite ?? ''} onChange={(e) => setPriorite((e.target.value || null) as Priorite | null)}>
+              {CHOIX_PRIORITE.map((c) => (
+                <option key={c.libelle} value={c.valeur ?? ''}>
+                  {c.libelle}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {erreur && (
           <p className="message-erreur" role="alert">
             {erreur}

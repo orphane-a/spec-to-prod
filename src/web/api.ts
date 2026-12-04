@@ -1,4 +1,5 @@
 import type { EvenementJournal, Nature, ResultatScenario, SujetCommentaire, Ticket } from '../domaine/types';
+import type { Position, Priorite } from '../domaine/tri';
 
 export interface Projet {
   id: number;
@@ -17,6 +18,8 @@ export interface SaisieTicket {
   description: string;
   projetId: number | null;
   nature?: Nature;
+  /** Seulement à la création ; ensuite elle se change depuis la fiche. */
+  priorite?: Priorite | null;
 }
 
 export type Action = 'lancer-conception' | 'lancer-design' | 'lancer-dev' | 'lancer-correction' | 'deployer-prod' | 'renvoyer-en-dev' | 'relancer';
@@ -72,5 +75,9 @@ export const api = {
     requete<Ticket>(`/api/tickets/${id}/commentaires/${commentaireId}`, { method: 'DELETE' }),
   noterScenario: (id: number, ordre: number, resultat: ResultatScenario, observation: string) =>
     requete<Ticket>(`/api/tickets/${id}/scenarios/${ordre}`, { method: 'PATCH', body: json({ resultat, observation }) }),
+  changerPriorite: (id: number, priorite: Priorite | null) => requete<Ticket>(`/api/tickets/${id}/priorite`, { method: 'PATCH', body: json({ priorite }) }),
+  /** Place le ticket avant ou après un voisin de son groupe ; renvoie le groupe dans son nouvel ordre. */
+  ordonner: (id: number, cible: number, position: Position) =>
+    requete<Ticket[]>(`/api/tickets/${id}/rang`, { method: 'PATCH', body: json({ cible, position }) }),
   enregistrerBrouillonQa: (id: number, note: string) => requete<Ticket>(`/api/tickets/${id}/brouillon-qa`, { method: 'PUT', body: json({ note }) }),
 };
