@@ -16,6 +16,8 @@ export function ticket(partiel: Partial<Ticket> = {}): Ticket {
     origine: 'utilisatrice',
     trouveSur: null,
     colonne: 'backlog',
+    priorite: null,
+    rang: 1,
     blocage: null,
     runEnCours: null,
     spec: null,
