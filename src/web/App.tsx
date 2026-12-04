@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { afficheDansTableau, DEFINITIONS_COLONNES } from '../domaine/colonnes';
 import { resultatDepot, type ActionDepot } from '../domaine/glisser-deposer';
 import type { Nature, Ticket } from '../domaine/types';
@@ -11,7 +11,9 @@ import { Entete } from './composants/Entete';
 import { FicheTicket } from './composants/FicheTicket';
 import { FormulaireTicket } from './composants/FormulaireTicket';
 import { IconeAlerte, IconeBug } from './composants/Icones';
+import { Fenetre as FenetreModale } from './composants/Fenetre';
 import { formaterHeure } from './format';
+import { adresseAvecTicket, ticketDansAdresse } from './lien';
 import { useTableau } from './useTableau';
 
 type Fenetre =
@@ -23,10 +25,24 @@ type Fenetre =
   | { type: 'renvoi'; id: number; depuisFiche: boolean }
   | { type: 'suppression'; id: number };
 
+/** Ticket dont la fiche, ou une fenêtre ouverte depuis elle, occupe l'écran : c'est lui que l'adresse désigne. */
+function ticketDeLaFenetre(f: Fenetre): number | null {
+  if (f.type === 'fiche' || f.type === 'modification' || f.type === 'suppression') return f.id;
+  if (f.type === 'renvoi' && f.depuisFiche) return f.id;
+  return null;
+}
+
+/** Fenêtre demandée par l'adresse : la fiche du ticket `?ticket=<id>`, sinon aucune. */
+function fenetreDeLAdresse(): Fenetre {
+  const id = ticketDansAdresse(window.location.search);
+  return id === null ? { type: 'aucune' } : { type: 'fiche', id, onglet: 'description' };
+}
+
 export function App() {
   const { tickets, projets, quota, chargement, erreur, connecte, remplacer, retirer } = useTableau();
   const [filtre, setFiltre] = useState<number | null>(null);
-  const [fenetre, setFenetre] = useState<Fenetre>({ type: 'aucune' });
+  // Une adresse `?ticket=<id>` ouvre directement la fiche, y compris après la connexion ou un rechargement.
+  const [fenetre, setFenetre] = useState<Fenetre>(fenetreDeLAdresse);
   const [occupes, setOccupes] = useState<Set<number>>(new Set());
   const [erreurAction, setErreurAction] = useState<string | null>(null);
   const [glisseId, setGlisseId] = useState<number | null>(null);
@@ -38,6 +54,24 @@ export function App() {
   const maintenant = new Date();
   const visibles = tickets.filter((t) => (filtre === null || t.projetId === filtre) && afficheDansTableau(t, maintenant));
   const fermer = () => setFenetre({ type: 'aucune' });
+
+  // L'adresse suit la fiche ouverte : ouvrir ajoute une étape à l'historique, fermer la retire.
+  useEffect(() => {
+    const voulu = ticketDeLaFenetre(fenetre);
+    const actuel = ticketDansAdresse(window.location.search);
+    if (voulu === actuel) return;
+    const adresse = adresseAvecTicket(window.location.pathname + window.location.search + window.location.hash, voulu);
+    if (voulu !== null && actuel === null) window.history.pushState({ fiche: voulu }, '', adresse);
+    else if (voulu === null && (window.history.state as { fiche?: number } | null)?.fiche === actuel) window.history.back();
+    else window.history.replaceState(voulu === null ? null : { fiche: voulu }, '', adresse);
+  }, [fenetre]);
+
+  // Le bouton retour du navigateur ferme la fiche ; le bouton suivant la rouvre.
+  useEffect(() => {
+    const suivreAdresse = () => setFenetre(fenetreDeLAdresse());
+    window.addEventListener('popstate', suivreAdresse);
+    return () => window.removeEventListener('popstate', suivreAdresse);
+  }, []);
 
   async function agir(ticket: Ticket, action: Action, corps?: unknown) {
     setOccupes((s) => new Set(s).add(ticket.id));
@@ -215,6 +249,12 @@ export function App() {
             setFenetre({ type: 'fiche', id: aModifier.id, onglet: 'description' });
           }}
         />
+      )}
+
+      {fenetre.type === 'fiche' && !ficheOuverte && !chargement && !erreur && (
+        <FenetreModale titre="Ticket introuvable" fermer={fermer}>
+          <p style={{ margin: 0 }}>Ce ticket n’existe pas ou a été supprimé.</p>
+        </FenetreModale>
       )}
 
       {ficheOuverte && fenetre.type === 'fiche' && (

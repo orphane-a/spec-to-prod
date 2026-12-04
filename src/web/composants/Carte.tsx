@@ -60,9 +60,15 @@ function ContenuCarte(props: Props) {
   );
 }
 
+/** Numéro du ticket, le même que dans son lien. */
+function Numero({ id }: { id: number }) {
+  return <span className="numero-ticket">#{id}</span>;
+}
+
 function Titre({ ticket, ouvrir }: Props) {
   return (
     <h3 className="carte-titre">
+      <Numero id={ticket.id} />{' '}
       <button type="button" onClick={() => ouvrir()}>
         {ticket.titre}
       </button>
@@ -292,6 +298,7 @@ function CarteDone({ ticket, projet, ouvrir }: Props) {
   return (
     <article className="carte compacte" aria-label={ticket.titre}>
       <h3 className="carte-titre">
+        <Numero id={ticket.id} />{' '}
         <button type="button" onClick={() => ouvrir()}>
           {ticket.titre}
         </button>
