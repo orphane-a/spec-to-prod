@@ -31,6 +31,9 @@ export function ticket(partiel: Partial<Ticket> = {}): Ticket {
     scenarios: [],
     commentaires: [],
     urlPreprod: null,
+    versionPreprod: null,
+    brouillonQa: '',
+    notesQa: [],
     versionDeployee: null,
     deployeLe: null,
     creeLe: '2026-11-01T08:00:00.000Z',
@@ -45,7 +48,13 @@ export const SCENARIOS = [
 ];
 
 /** Scénarios tels que le ticket les garde après DEV_TERMINE. */
-export const SCENARIOS_ENREGISTRES = SCENARIOS.map((s, i) => ({ ...s, id: i + 1, fait: false }));
+export const SCENARIOS_ENREGISTRES = SCENARIOS.map((s, i) => ({ ...s, id: i + 1, resultat: 'a_tester' as const, observation: '' }));
+
+/** Scénarios d'une recette avec un échec : le renvoi en dev est alors permis. */
+export const SCENARIOS_AVEC_ECHEC = [
+  { ...SCENARIOS_ENREGISTRES[0]!, resultat: 'reussi' as const },
+  { ...SCENARIOS_ENREGISTRES[1]!, resultat: 'echoue' as const, observation: 'Aucun message, la page reste blanche.' },
+];
 
 export const URL_MAQUETTE = 'https://github.com/orphane-a/optivie/blob/claude/12-fiche-personnage/maquettes/ticket-12.html';
 
@@ -61,6 +70,7 @@ export const EVENEMENTS: Record<TypeEvenement, Evenement> = {
   DEV_TERMINE: { type: 'DEV_TERMINE', controles: TOUT_VERT, scenarios: SCENARIOS },
   PREPROD_DEPLOYEE: { type: 'PREPROD_DEPLOYEE', urlPreprod: 'https://preprod.exemple.fr', version: 'a1b2c3d' },
   DEPLOYER_PROD: { type: 'DEPLOYER_PROD', confirmation: true },
+  RENVOYER_EN_DEV: { type: 'RENVOYER_EN_DEV', confirmation: true },
   ETAPE_DEPLOIEMENT: { type: 'ETAPE_DEPLOIEMENT', etapes: { fusion: 'vert', envoi: 'en_cours', verification: 'en_attente' } },
   DEPLOIEMENT_TERMINE: { type: 'DEPLOIEMENT_TERMINE', version: 'v1.4.0' },
   ECHEC: { type: 'ECHEC', motif: 'Le run a échoué.' },
@@ -105,6 +115,9 @@ export function ticketFavorable(colonne: Ticket['colonne'], type: TypeEvenement,
       break;
     case 'PREPROD_DEPLOYEE':
       Object.assign(base, { runEnCours: 'preprod', controles: TOUT_VERT, scenarios: SCENARIOS_ENREGISTRES });
+      break;
+    case 'RENVOYER_EN_DEV':
+      Object.assign(base, { runEnCours: null, scenarios: SCENARIOS_AVEC_ECHEC, versionPreprod: 'a1b2c3d' });
       break;
     case 'ETAPE_DEPLOIEMENT':
     case 'DEPLOIEMENT_TERMINE':

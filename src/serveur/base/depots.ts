@@ -1,6 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import { CONTROLES_INITIAUX, ETAPES_INITIALES } from '../../domaine/colonnes';
-import type { CauseBlocage, Colonne, Commentaire, Nature, Origine, SujetCommentaire, EntreeJournal, EvenementJournal, Ticket, TypeRun } from '../../domaine/types';
+import type {
+  CauseBlocage,
+  Colonne,
+  Commentaire,
+  DecisionQa,
+  EntreeJournal,
+  EvenementJournal,
+  Nature,
+  NoteQa,
+  Origine,
+  ResultatScenario,
+  SaisieNoteQa,
+  ScenarioFige,
+  SujetCommentaire,
+  Ticket,
+  TypeRun,
+} from '../../domaine/types';
 import type { TicketImporte } from '../import/kanban-artefact';
 import { enTransaction, type Base } from './connexion';
 
@@ -62,7 +78,18 @@ function versCommentaire(c: Ligne): Commentaire {
   };
 }
 
-function versTicket(l: Ligne, scenarios: Ligne[], commentaires: Ligne[]): Ticket {
+function versNoteQa(n: Ligne): NoteQa {
+  return {
+    id: Number(n.id),
+    date: String(n.date),
+    version: texte(n.version),
+    note: String(n.note),
+    scenarios: JSON.parse(String(n.scenarios)) as ScenarioFige[],
+    decision: n.decision as DecisionQa,
+  };
+}
+
+function versTicket(l: Ligne, scenarios: Ligne[], commentaires: Ligne[], notesQa: Ligne[]): Ticket {
   return {
     id: Number(l.id),
     titre: String(l.titre),
@@ -96,10 +123,14 @@ function versTicket(l: Ligne, scenarios: Ligne[], commentaires: Ligne[]): Ticket
       objectif: String(s.objectif),
       etapes: String(s.etapes),
       resultatAttendu: String(s.resultat_attendu),
-      fait: Number(s.fait) === 1,
+      resultat: s.resultat as ResultatScenario,
+      observation: String(s.observation),
     })),
     commentaires: commentaires.map(versCommentaire),
     urlPreprod: texte(l.url_preprod),
+    versionPreprod: texte(l.version_preprod),
+    brouillonQa: String(l.brouillon_qa ?? ''),
+    notesQa: notesQa.map(versNoteQa),
     versionDeployee: texte(l.version_deployee),
     deployeLe: texte(l.deploye_le),
     creeLe: String(l.cree_le),
@@ -117,11 +148,13 @@ export class DepotTickets {
     const lignes = this.base.prepare('SELECT * FROM tickets ORDER BY modifie_le DESC, id DESC').all() as Ligne[];
     const scenarios = this.base.prepare('SELECT * FROM scenarios ORDER BY ticket_id, ordre').all() as Ligne[];
     const commentaires = this.base.prepare('SELECT * FROM commentaires ORDER BY ticket_id, id').all() as Ligne[];
+    const notesQa = this.base.prepare('SELECT * FROM notes_qa ORDER BY ticket_id, id').all() as Ligne[];
     return lignes.map((l) =>
       versTicket(
         l,
         scenarios.filter((s) => s.ticket_id === l.id),
         commentaires.filter((c) => c.ticket_id === l.id),
+        notesQa.filter((n) => n.ticket_id === l.id),
       ),
     );
   }
@@ -131,7 +164,8 @@ export class DepotTickets {
     if (!ligne) return null;
     const scenarios = this.base.prepare('SELECT * FROM scenarios WHERE ticket_id = ? ORDER BY ordre').all(id) as Ligne[];
     const commentaires = this.base.prepare('SELECT * FROM commentaires WHERE ticket_id = ? ORDER BY id').all(id) as Ligne[];
-    return versTicket(ligne, scenarios, commentaires);
+    const notesQa = this.base.prepare('SELECT * FROM notes_qa WHERE ticket_id = ? ORDER BY id').all(id) as Ligne[];
+    return versTicket(ligne, scenarios, commentaires, notesQa);
   }
 
   creer(saisie: SaisieTicket, maintenant: string, provenance: Provenance = { origine: 'utilisatrice', trouveSur: null }): Ticket {
@@ -184,9 +218,10 @@ export class DepotTickets {
         );
       const id = Number(lastInsertRowid);
       const scenario = this.base.prepare(
-        'INSERT INTO scenarios (ticket_id, ordre, objectif, etapes, resultat_attendu, fait) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO scenarios (ticket_id, ordre, objectif, etapes, resultat_attendu, resultat) VALUES (?, ?, ?, ?, ?, ?)',
       );
-      t.scenarios.forEach((s, i) => scenario.run(id, i + 1, s.objectif, s.etapes, s.resultatAttendu, t.colonne === 'done' ? 1 : 0));
+      // Un ticket déjà en ligne a passé sa recette : ses scénarios sont réussis.
+      t.scenarios.forEach((s, i) => scenario.run(id, i + 1, s.objectif, s.etapes, s.resultatAttendu, t.colonne === 'done' ? 'reussi' : 'a_tester'));
       const journal = this.base.prepare('INSERT INTO journal (ticket_id, date, type, detail) VALUES (?, ?, ?, ?)');
       for (const e of t.journal) journal.run(id, e.date, e.type, e.detail);
       return this.lire(id)!;
@@ -221,15 +256,19 @@ export class DepotTickets {
     this.base.prepare('DELETE FROM tickets WHERE id = ?').run(id);
   }
 
-  /** Enregistre l'état complet d'un ticket issu de la machine à états, avec son journal. */
-  sauver(ticket: Ticket, journal: EntreeJournal[]): void {
+  /**
+   * Enregistre l'état complet d'un ticket issu de la machine à états, avec son journal,
+   * et la note QA que la transition a produite, dans la même transaction.
+   */
+  sauver(ticket: Ticket, journal: EntreeJournal[], noteQa?: SaisieNoteQa): void {
     enTransaction(this.base, () => {
       this.base
         .prepare(
           `UPDATE tickets SET colonne = ?, bloque_motif = ?, bloque_cause = ?, bloque_le = ?, reprise_estimee = ?,
              run_en_cours = ?, spec_markdown = ?, spec_version = ?, design_markdown = ?, url_maquette = ?, design_version = ?,
              branche = ?, iteration = ?, iteration_max = ?,
-             controles_dev = ?, etapes_deploiement = ?, url_preprod = ?, version_deployee = ?, deploye_le = ?, modifie_le = ?
+             controles_dev = ?, etapes_deploiement = ?, url_preprod = ?, version_preprod = ?, brouillon_qa = ?,
+             version_deployee = ?, deploye_le = ?, modifie_le = ?
            WHERE id = ?`,
         )
         .run(
@@ -250,6 +289,8 @@ export class DepotTickets {
           JSON.stringify(ticket.controles),
           JSON.stringify(ticket.etapesDeploiement),
           ticket.urlPreprod,
+          ticket.versionPreprod,
+          ticket.brouillonQa,
           ticket.versionDeployee,
           ticket.deployeLe,
           ticket.modifieLe,
@@ -257,10 +298,15 @@ export class DepotTickets {
         );
       this.base.prepare('DELETE FROM scenarios WHERE ticket_id = ?').run(ticket.id);
       const insertion = this.base.prepare(
-        'INSERT INTO scenarios (ticket_id, ordre, objectif, etapes, resultat_attendu, fait) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO scenarios (ticket_id, ordre, objectif, etapes, resultat_attendu, resultat, observation) VALUES (?, ?, ?, ?, ?, ?, ?)',
       );
       for (const s of ticket.scenarios) {
-        insertion.run(ticket.id, s.id, s.objectif, s.etapes, s.resultatAttendu, s.fait ? 1 : 0);
+        insertion.run(ticket.id, s.id, s.objectif, s.etapes, s.resultatAttendu, s.resultat, s.observation);
+      }
+      if (noteQa) {
+        this.base
+          .prepare('INSERT INTO notes_qa (ticket_id, date, version, note, scenarios, decision) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(ticket.id, noteQa.date, noteQa.version, noteQa.note, JSON.stringify(noteQa.scenarios), noteQa.decision);
       }
       this.journaliserSansTransaction(ticket.id, journal, ticket.modifieLe);
     });
@@ -320,11 +366,22 @@ export class DepotTickets {
     });
   }
 
-  marquerScenario(ticketId: number, ordre: number, fait: boolean): boolean {
-    const { changes } = this.base
-      .prepare('UPDATE scenarios SET fait = ? WHERE ticket_id = ? AND ordre = ?')
-      .run(fait ? 1 : 0, ticketId, ordre);
-    return Number(changes) > 0;
+  /** Résultat et observation d'un scénario, avec l'entrée de journal éventuelle. */
+  noterScenario(ticketId: number, ordre: number, resultat: ResultatScenario, observation: string, maintenant: string, journal: EntreeJournal[]): boolean {
+    return enTransaction(this.base, () => {
+      const { changes } = this.base
+        .prepare('UPDATE scenarios SET resultat = ?, observation = ? WHERE ticket_id = ? AND ordre = ?')
+        .run(resultat, observation, ticketId, ordre);
+      if (Number(changes) === 0) return false;
+      this.base.prepare('UPDATE tickets SET modifie_le = ? WHERE id = ?').run(maintenant, ticketId);
+      this.journaliserSansTransaction(ticketId, journal, maintenant);
+      return true;
+    });
+  }
+
+  /** Brouillon de la note QA : seul ce champ change, sans toucher au reste du ticket. */
+  ecrireBrouillonQa(ticketId: number, note: string): void {
+    this.base.prepare('UPDATE tickets SET brouillon_qa = ? WHERE id = ?').run(note, ticketId);
   }
 
   journaliser(ticketId: number, entrees: EntreeJournal[], date: string): void {

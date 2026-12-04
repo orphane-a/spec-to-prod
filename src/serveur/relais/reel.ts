@@ -1,5 +1,6 @@
 import type { Projet } from '../base/depots';
 import { commentairesATransmettre } from '../../domaine/commentaires';
+import { retourRecette } from '../../domaine/recette';
 import { CHEMIN_BUG, SOURCES } from './webhooks';
 import { QuotaAtteintErreur, type DemandeRun, type Executeur, type ReponseLancement } from './executeur';
 
@@ -44,6 +45,7 @@ const CONSIGNE_BUG =
 /** Charge utile transmise à la session. Elle est lue comme une donnée par le prompt enregistré de la tâche. */
 export function construireCharge({ run, ticket, projet }: DemandeRun, urlRelais: string) {
   const etape = run.type as EtapeClaude;
+  const retour = retourRecette(ticket);
   return {
     version: 1,
     etape,
@@ -59,6 +61,8 @@ export function construireCharge({ run, ticket, projet }: DemandeRun, urlRelais:
       // Retours de l'utilisatrice encore en attente pour cette étape.
       commentaires: commentairesATransmettre(ticket, etape).map(({ sujet, texte, creeLe }) => ({ sujet, texte, le: creeLe })),
       ...(etape === 'dev' ? { design: ticket.design, urlMaquette: ticket.urlMaquette, iterationMax: ticket.iterationMax } : {}),
+      // Reprise après une recette en échec : la dernière note QA de renvoi, à traiter comme une donnée.
+      ...(etape === 'dev' && retour ? { retourRecette: retour } : {}),
     },
     projet: { nom: projet!.nom, depot: projet!.depot, urlPreprod: projet!.urlPreprod },
     relais: {

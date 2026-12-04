@@ -40,6 +40,9 @@ export function resultatDepot(ticket: Ticket, cible: Colonne): ResultatDepot {
     if (cible === 'conception') return refus('Un bug se corrige directement : il ne passe pas par la conception.');
   }
 
+  // Le renvoi en dev demande une note de recette et une confirmation : il passe seulement par le bouton.
+  if (ticket.colonne === 'test' && cible === 'dev') return refus('Pour renvoyer ce ticket en dev, utilisez le bouton Renvoyer en dev.');
+
   const ecart = indexColonne(cible) - indexColonne(ticket.colonne);
   if (ecart < 0) return refus('Un ticket ne revient pas en arrière.');
   if (ecart > 1) return refus('Un ticket ne saute pas de colonne : il avance une étape à la fois.');

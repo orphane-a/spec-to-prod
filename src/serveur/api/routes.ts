@@ -30,6 +30,10 @@ const ACTIONS = {
     type: 'DEPLOYER_PROD',
     confirmation: z.object({ confirmation: z.boolean().default(false) }).parse(corps ?? {}).confirmation,
   }),
+  'renvoyer-en-dev': (corps: unknown) => ({
+    type: 'RENVOYER_EN_DEV',
+    confirmation: z.object({ confirmation: z.boolean().default(false) }).parse(corps ?? {}).confirmation,
+  }),
   relancer: () => ({ type: 'RELANCER' }),
 } satisfies Record<string, (corps: unknown) => Evenement>;
 
@@ -113,9 +117,11 @@ export function enregistrerRoutesApi(app: FastifyInstance, service: ServiceTicke
 
   app.patch('/api/tickets/:id/scenarios/:ordre', async (requete) => {
     const { id, ordre } = scenarioParamsSchema.parse(requete.params);
-    const { fait } = z.object({ fait: z.boolean() }).parse(requete.body);
-    return service.marquerScenario(id, ordre, fait);
+    return service.noterScenario(id, ordre, requete.body);
   });
+
+  /** Brouillon de la note de recette, conservé côté serveur jusqu'à la décision. */
+  app.put('/api/tickets/:id/brouillon-qa', async (requete) => service.enregistrerBrouillonQa(idSchema.parse(requete.params).id, requete.body));
 
   /** Flux SSE : le tableau se met à jour sans recharger la page. */
   app.get('/api/flux', (requete, reponse) => {

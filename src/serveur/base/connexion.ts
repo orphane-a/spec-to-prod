@@ -17,14 +17,15 @@ export function ouvrirBase(chemin: string): Base {
   return base;
 }
 
-function migrer(base: Base): void {
+/** Applique les migrations manquantes, jusqu'à une version donnée si besoin (tests de migration). */
+export function migrer(base: Base, jusqua = Infinity): void {
   const { user_version: versionActuelle } = base.prepare('PRAGMA user_version').get() as { user_version: number };
   const fichiers = readdirSync(DOSSIER_MIGRATIONS)
     .filter((f) => /^\d{3}-.+\.sql$/.test(f))
     .sort();
   for (const fichier of fichiers) {
     const version = Number(fichier.slice(0, 3));
-    if (version <= versionActuelle) continue;
+    if (version <= versionActuelle || version > jusqua) continue;
     const sql = readFileSync(DOSSIER_MIGRATIONS + fichier, 'utf8');
     // Procédure SQLite de reconstruction de table : clés étrangères coupées hors transaction,
     // sinon supprimer une table déclencherait les suppressions en cascade.
