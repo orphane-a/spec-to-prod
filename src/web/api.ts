@@ -1,4 +1,4 @@
-import type { EvenementJournal, Nature, SujetCommentaire, Ticket } from '../domaine/types';
+import type { EvenementJournal, Nature, ResultatScenario, SujetCommentaire, Ticket } from '../domaine/types';
 
 export interface Projet {
   id: number;
@@ -19,7 +19,7 @@ export interface SaisieTicket {
   nature?: Nature;
 }
 
-export type Action = 'lancer-conception' | 'lancer-design' | 'lancer-dev' | 'lancer-correction' | 'deployer-prod' | 'relancer';
+export type Action = 'lancer-conception' | 'lancer-design' | 'lancer-dev' | 'lancer-correction' | 'deployer-prod' | 'renvoyer-en-dev' | 'relancer';
 
 export class ErreurApi extends Error {}
 
@@ -70,6 +70,7 @@ export const api = {
     requete<Ticket>(`/api/tickets/${id}/commentaires`, { method: 'POST', body: json({ sujet, texte }) }),
   supprimerCommentaire: (id: number, commentaireId: number) =>
     requete<Ticket>(`/api/tickets/${id}/commentaires/${commentaireId}`, { method: 'DELETE' }),
-  marquerScenario: (id: number, ordre: number, fait: boolean) =>
-    requete<Ticket>(`/api/tickets/${id}/scenarios/${ordre}`, { method: 'PATCH', body: json({ fait }) }),
+  noterScenario: (id: number, ordre: number, resultat: ResultatScenario, observation: string) =>
+    requete<Ticket>(`/api/tickets/${id}/scenarios/${ordre}`, { method: 'PATCH', body: json({ resultat, observation }) }),
+  enregistrerBrouillonQa: (id: number, note: string) => requete<Ticket>(`/api/tickets/${id}/brouillon-qa`, { method: 'PUT', body: json({ note }) }),
 };

@@ -648,8 +648,13 @@ button:disabled {
   background: var(--vert-eau);
 }
 
-.segments.valide > div.plein {
+.segments.valide > div.plein,
+.segments.recette > div.plein {
   background: var(--vert-valide);
+}
+
+.segments.recette > div.echoue {
+  background: #8a1f1a;
 }
 
 .controles {
@@ -853,26 +858,141 @@ dialog::backdrop {
 
 .scenario {
   border: 1px solid var(--bordure-carte);
+  border-left-width: 4px;
   border-radius: 10px;
   padding: 12px 14px;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 4px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.scenario input {
-  width: 22px;
-  height: 22px;
-  margin: 2px 0 0;
-  accent-color: var(--vert-valide);
+.scenario.resultat-reussi {
+  border-left-color: var(--vert-valide);
 }
 
-.scenario label {
+.scenario.resultat-echoue {
+  border-left-color: var(--rouge-texte);
+}
+
+.scenario-objectif {
+  margin: 0;
   font-weight: 600;
 }
 
+/* Résultat d'un scénario : trois boutons radio en pastilles, de 44 px de haut. */
+.choix-resultat {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pastille-resultat {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1.5px solid var(--encre);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pastille-resultat input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.pastille-resultat:has(input:focus-visible) {
+  outline: 3px solid var(--encre);
+  outline-offset: 2px;
+}
+
+.pastille-resultat.choisie {
+  background: var(--encre);
+  color: #fff;
+}
+
+.pastille-resultat.choisie.reussi {
+  background: var(--vert-valide);
+  border-color: var(--vert-valide);
+}
+
+.pastille-resultat.choisie.echoue {
+  background: var(--rouge-texte);
+  border-color: var(--rouge-texte);
+}
+
+.champ-observation,
+.note-recette {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.champ-observation textarea,
+.note-recette textarea {
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 10px;
+  border: 1.5px solid var(--gris-pointille);
+  background: var(--blanc);
+  color: var(--encre);
+  border-radius: 8px;
+  resize: vertical;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.note-recette,
+.historique-qa {
+  margin-top: 18px;
+}
+
+.note-recette h3,
+.historique-qa h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.liste-notes-qa,
+.liste-scenarios-figes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.note-qa {
+  border: 1px solid var(--bordure-carte);
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.note-qa-entete {
+  margin: 0;
+}
+
+.note-qa summary {
+  cursor: pointer;
+  min-height: 32px;
+  display: list-item;
+}
+
 .scenario dl {
-  grid-column: 2;
   margin: 0;
   display: grid;
   grid-template-columns: auto 1fr;

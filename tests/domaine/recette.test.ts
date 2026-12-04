@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compterResultats, renvoiJustifie, retourRecette, saisieResultatSchema } from '../../src/domaine/recette';
+import { compterResultats, figerScenarios, renvoiJustifie, retourRecette, saisieResultatSchema } from '../../src/domaine/recette';
 import type { NoteQa } from '../../src/domaine/types';
 import { MAINTENANT, SCENARIOS_AVEC_ECHEC, SCENARIOS_ENREGISTRES, ticket } from './fixtures';
 
@@ -9,7 +9,7 @@ const note = (decision: NoteQa['decision'], id = 1): NoteQa => ({
   version: 'a1b2c3d',
   note: 'Trop lent.',
   decision,
-  scenarios: SCENARIOS_AVEC_ECHEC.map(({ id: _id, ...s }) => s),
+  scenarios: figerScenarios(SCENARIOS_AVEC_ECHEC),
 });
 
 describe('recette', () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { figerScenarios } from '../../src/domaine/recette';
 import { actionsDisponibles, estModifiable, estSupprimable, transition } from '../../src/domaine/machine-etats';
 import { indexColonne, nomBranche } from '../../src/domaine/colonnes';
 import { ACTEURS, COLONNES, TYPES_EVENEMENT, type Acteur, type Colonne, type TypeEvenement } from '../../src/domaine/types';
@@ -772,7 +773,7 @@ describe('renvoi en dev après la recette', () => {
       version: 'a1b2c3d',
       note: 'Le bouton est trop petit sur téléphone.',
       decision: 'renvoi_dev',
-      scenarios: SCENARIOS_AVEC_ECHEC.map(({ id: _id, ...s }) => s),
+      scenarios: figerScenarios(SCENARIOS_AVEC_ECHEC),
     });
   });
 

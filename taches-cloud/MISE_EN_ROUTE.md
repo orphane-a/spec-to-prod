@@ -105,7 +105,7 @@ Colle le dans Coolify sous `GITHUB_JETON`. Il sert à lancer les pipelines et à
 1. Ouvre `https://kanban.orphane.fr` et connecte toi.
 2. Crée un petit ticket pour Demandez le programme, puis clique sur Lancer la conception. Le journal du ticket affiche le lien de la session Claude.
 3. Quand Claude a fini le dev, la carte affiche « Déploiement en préprod ». Le journal donne le lien du pipeline GitHub.
-4. Le ticket passe en test quand la préprod affiche la bonne version. Fais tes tests, puis clique sur Déployer en prod et confirme.
+4. Le ticket passe en test quand la préprod affiche la bonne version. Fais tes tests en notant chaque scénario réussi ou échoué. Si la recette échoue, clique sur Renvoyer en dev : Claude reprend avec ta note. Sinon, clique sur Déployer en prod et confirme.
 5. Le ticket passe en Done quand la prod affiche la nouvelle version.
 
 ## Ce qui peut bloquer un ticket

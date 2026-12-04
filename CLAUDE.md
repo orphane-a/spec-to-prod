@@ -4,7 +4,7 @@
 Spec to prod est un kanban personnel qui pilote mes projets Claude du backlog à la mise en production. Lis PRD.md pour le besoin complet, DESIGN.md et le dossier maquette pour l'interface.
 
 Six colonnes : Backlog, En conception, En dev, En test, Déploiement en prod, Done.
-Trois passages sont déclenchés par moi (Backlog vers En conception, En conception vers En dev, En test vers Déploiement en prod). Deux passages sont automatiques (En dev vers En test, Déploiement en prod vers Done). Un ticket peut en plus être Bloqué dans sa colonne, avec un motif visible.
+Trois passages sont déclenchés par moi (Backlog vers En conception, En conception vers En dev, En test vers Déploiement en prod). Deux passages sont automatiques (En dev vers En test, Déploiement en prod vers Done). Un passage manuel ramène en arrière : En test vers En dev (« Renvoyer en dev »), après une recette en échec, avec une note QA et une confirmation, jamais par glisser déposer. C'est le seul retour en arrière. Un ticket peut en plus être Bloqué dans sa colonne, avec un motif visible.
 
 ## Règles à ne jamais enfreindre
 1. Aucun appel à l'API Claude payante. Ne définis jamais ANTHROPIC_API_KEY, ne l'utilise jamais, ne la demande jamais. Claude Code est piloté par mon abonnement, via des tâches planifiées cloud à déclencheur API (endpoint /fire avec un jeton par tâche).
