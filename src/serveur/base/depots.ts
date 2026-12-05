@@ -6,6 +6,7 @@ import type {
   Commentaire,
   DecisionQa,
   EntreeJournal,
+  EtatPreprod,
   EvenementJournal,
   Nature,
   NoteQa,
@@ -18,6 +19,7 @@ import type {
   TypeRun,
 } from '../../domaine/types';
 import type { Priorite } from '../../domaine/tri';
+import type { Livraison, StatutLivraison, TicketDeLivraison } from '../../domaine/livraison';
 import type { TicketImporte } from '../import/kanban-artefact';
 import { enTransaction, type Base } from './connexion';
 
@@ -31,6 +33,10 @@ export interface Projet {
   urlProd: string | null;
   /** Branche par défaut du dépôt : les pipelines y sont lancés et la prod y fusionne. */
   branchePrincipale: string;
+  /** Plusieurs tickets en préprod et livraison groupée (tâche C), activé projet par projet. */
+  livraisonsGroupees: boolean;
+  /** Un assemblage est demandé et attend la fin de celui en cours ou de la mise en prod. */
+  assemblageDemande: boolean;
 }
 
 export interface Quota {
@@ -44,7 +50,10 @@ export type StatutRun = 'en_cours' | 'termine' | 'echoue' | 'abandonne';
 
 export interface Run {
   id: string;
-  ticketId: number;
+  /** Run d'un ticket (Claude, ou pipeline d'un projet non basculé). Null pour un run de livraison. */
+  ticketId: number | null;
+  /** Run de préprod ou de prod d'un projet à livraisons groupées. */
+  livraisonId: number | null;
   type: TypeRun;
   statut: StatutRun;
   urlSession: string | null;
@@ -134,6 +143,10 @@ function versTicket(l: Ligne, scenarios: Ligne[], commentaires: Ligne[], notesQa
     commentaires: commentaires.map(versCommentaire),
     urlPreprod: texte(l.url_preprod),
     versionPreprod: texte(l.version_preprod),
+    livraisonsGroupees: Number(l.livraisons_groupees ?? 0) === 1,
+    etatPreprod: (l.etat_preprod as EtatPreprod | null) ?? null,
+    preprodDepuis: texte(l.preprod_depuis),
+    versionRecette: texte(l.version_recette),
     brouillonQa: String(l.brouillon_qa ?? ''),
     notesQa: notesQa.map(versNoteQa),
     versionDeployee: texte(l.version_deployee),
@@ -143,6 +156,9 @@ function versTicket(l: Ligne, scenarios: Ligne[], commentaires: Ligne[], notesQa
   };
 }
 
+/** Le réglage de livraison du projet accompagne chaque ticket : la machine à états en a besoin. */
+const SELECT_TICKETS = 'SELECT t.*, COALESCE(p.livraisons_groupees, 0) AS livraisons_groupees FROM tickets t LEFT JOIN projets p ON p.id = t.projet_id';
+
 export class DepotTickets {
   constructor(
     private readonly base: Base,
@@ -150,7 +166,7 @@ export class DepotTickets {
   ) {}
 
   lister(): Ticket[] {
-    const lignes = this.base.prepare('SELECT * FROM tickets ORDER BY modifie_le DESC, id DESC').all() as Ligne[];
+    const lignes = this.base.prepare(`${SELECT_TICKETS} ORDER BY t.modifie_le DESC, t.id DESC`).all() as Ligne[];
     const scenarios = this.base.prepare('SELECT * FROM scenarios ORDER BY ticket_id, ordre').all() as Ligne[];
     const commentaires = this.base.prepare('SELECT * FROM commentaires ORDER BY ticket_id, id').all() as Ligne[];
     const notesQa = this.base.prepare('SELECT * FROM notes_qa ORDER BY ticket_id, id').all() as Ligne[];
@@ -165,7 +181,7 @@ export class DepotTickets {
   }
 
   lire(id: number): Ticket | null {
-    const ligne = this.base.prepare('SELECT * FROM tickets WHERE id = ?').get(id) as Ligne | undefined;
+    const ligne = this.base.prepare(`${SELECT_TICKETS} WHERE t.id = ?`).get(id) as Ligne | undefined;
     if (!ligne) return null;
     const scenarios = this.base.prepare('SELECT * FROM scenarios WHERE ticket_id = ? ORDER BY ordre').all(id) as Ligne[];
     const commentaires = this.base.prepare('SELECT * FROM commentaires WHERE ticket_id = ? ORDER BY id').all(id) as Ligne[];
@@ -302,6 +318,7 @@ export class DepotTickets {
              run_en_cours = ?, spec_markdown = ?, spec_version = ?, design_markdown = ?, url_maquette = ?, design_version = ?,
              branche = ?, iteration = ?, iteration_max = ?,
              controles_dev = ?, etapes_deploiement = ?, url_preprod = ?, version_preprod = ?, brouillon_qa = ?,
+             etat_preprod = ?, preprod_depuis = ?,
              version_deployee = ?, deploye_le = ?, modifie_le = ?
            WHERE id = ?`,
         )
@@ -325,6 +342,8 @@ export class DepotTickets {
           ticket.urlPreprod,
           ticket.versionPreprod,
           ticket.brouillonQa,
+          ticket.etatPreprod,
+          ticket.preprodDepuis,
           ticket.versionDeployee,
           ticket.deployeLe,
           ticket.modifieLe,
@@ -407,7 +426,8 @@ export class DepotTickets {
         .prepare('UPDATE scenarios SET resultat = ?, observation = ? WHERE ticket_id = ? AND ordre = ?')
         .run(resultat, observation, ticketId, ordre);
       if (Number(changes) === 0) return false;
-      this.base.prepare('UPDATE tickets SET modifie_le = ? WHERE id = ?').run(maintenant, ticketId);
+      // La recette est rattachée à la version testée : une préprod reconstruite ensuite se voit sur la carte.
+      this.base.prepare('UPDATE tickets SET modifie_le = ?, version_recette = version_preprod WHERE id = ?').run(maintenant, ticketId);
       this.journaliserSansTransaction(ticketId, journal, maintenant);
       return true;
     });
@@ -442,6 +462,18 @@ export class DepotTickets {
 export class DepotRuns {
   constructor(private readonly base: Base) {}
 
+  /** Crée un run de livraison et abandonne les runs encore ouverts de la même livraison. */
+  ouvrirPourLivraison(livraisonId: number, type: 'preprod' | 'deploiement', maintenant: string): Run {
+    const id = randomUUID();
+    enTransaction(this.base, () => {
+      this.base.prepare("UPDATE runs SET statut = 'abandonne', fin = ? WHERE livraison_id = ? AND statut = 'en_cours'").run(maintenant, livraisonId);
+      this.base
+        .prepare("INSERT INTO runs (id, livraison_id, type, statut, debut, derniere_nouvelle) VALUES (?, ?, ?, 'en_cours', ?, ?)")
+        .run(id, livraisonId, type, maintenant, maintenant);
+    });
+    return this.lire(id)!;
+  }
+
   /** Crée un run et abandonne les runs encore ouverts du ticket : seul le dernier compte. */
   ouvrir(ticketId: number, type: TypeRun, maintenant: string): Run {
     const id = randomUUID();
@@ -474,7 +506,8 @@ export class DepotRuns {
     if (!l) return null;
     return {
       id: String(l.id),
-      ticketId: Number(l.ticket_id),
+      ticketId: l.ticket_id === null ? null : Number(l.ticket_id),
+      livraisonId: l.livraison_id === null ? null : Number(l.livraison_id),
       type: l.type as TypeRun,
       statut: l.statut as StatutRun,
       urlSession: texte(l.url_session),
@@ -505,7 +538,13 @@ export class DepotProjets {
       urlPreprod: texte(l.url_preprod),
       urlProd: texte(l.url_prod),
       branchePrincipale: String(l.branche_principale),
+      livraisonsGroupees: Number(l.livraisons_groupees) === 1,
+      assemblageDemande: Number(l.assemblage_demande) === 1,
     }));
+  }
+
+  noterAssemblageDemande(id: number, demande: boolean): void {
+    this.base.prepare('UPDATE projets SET assemblage_demande = ? WHERE id = ?').run(demande ? 1 : 0, id);
   }
 
   existe(id: number): boolean {
@@ -542,8 +581,95 @@ export class DepotQuota {
   }
 }
 
+/** Livraisons d'un projet basculé : assemblages de la préprod et paquets envoyés en prod. */
+export class DepotLivraisons {
+  constructor(private readonly base: Base) {}
+
+  creer(projetId: number, tickets: Omit<TicketDeLivraison, 'inclus' | 'motif'>[], maintenant: string): Livraison {
+    return enTransaction(this.base, () => {
+      const { lastInsertRowid } = this.base
+        .prepare("INSERT INTO livraisons (projet_id, statut, cree_le, mis_a_jour_le) VALUES (?, 'assemblage', ?, ?)")
+        .run(projetId, maintenant, maintenant);
+      const id = Number(lastInsertRowid);
+      const insertion = this.base.prepare('INSERT INTO livraison_tickets (livraison_id, ticket_id, ordre, titre, nature, branche) VALUES (?, ?, ?, ?, ?, ?)');
+      for (const t of tickets) insertion.run(id, t.ticketId, t.ordre, t.titre, t.nature, t.branche);
+      return this.lire(id)!;
+    });
+  }
+
+  lire(id: number): Livraison | null {
+    const l = this.base.prepare('SELECT * FROM livraisons WHERE id = ?').get(id) as Ligne | undefined;
+    if (!l) return null;
+    const tickets = this.base.prepare('SELECT * FROM livraison_tickets WHERE livraison_id = ? ORDER BY ordre').all(id) as Ligne[];
+    return versLivraison(l, tickets);
+  }
+
+  /** Livraisons du projet, la plus récente en premier. */
+  lister(projetId: number): Livraison[] {
+    const lignes = this.base.prepare('SELECT id FROM livraisons WHERE projet_id = ? ORDER BY id DESC').all(projetId) as Ligne[];
+    return lignes.map((l) => this.lire(Number(l.id))!);
+  }
+
+  /** Version actuellement en ligne en préprod, ou null. */
+  enLigne(projetId: number): Livraison | null {
+    const l = this.base.prepare("SELECT id FROM livraisons WHERE projet_id = ? AND statut = 'preprod' ORDER BY id DESC LIMIT 1").get(projetId) as Ligne | undefined;
+    return l ? this.lire(Number(l.id)) : null;
+  }
+
+  /** Assemblage ou mise en prod en cours (ou mise en prod en échec, qui attend Relancer). */
+  enCours(projetId: number, statuts: readonly StatutLivraison[]): Livraison | null {
+    const marques = statuts.map(() => '?').join(', ');
+    const l = this.base
+      .prepare(`SELECT id FROM livraisons WHERE projet_id = ? AND statut IN (${marques}) ORDER BY id DESC LIMIT 1`)
+      .get(projetId, ...statuts) as Ligne | undefined;
+    return l ? this.lire(Number(l.id)) : null;
+  }
+
+  sauver(l: Livraison): Livraison {
+    enTransaction(this.base, () => {
+      this.base
+        .prepare(
+          `UPDATE livraisons SET numero = ?, statut = ?, version = ?, base = ?, url_preprod = ?, notes = ?, motif_echec = ?, etapes = ?,
+             mis_a_jour_le = ?, livree_le = ? WHERE id = ?`,
+        )
+        .run(l.numero, l.statut, l.version, l.base, l.urlPreprod, l.notes, l.motifEchec, l.etapes ? JSON.stringify(l.etapes) : null, l.misAJourLe, l.livreeLe, l.id);
+      const maj = this.base.prepare('UPDATE livraison_tickets SET inclus = ?, motif = ? WHERE livraison_id = ? AND ticket_id = ?');
+      for (const t of l.tickets) maj.run(t.inclus === null ? null : t.inclus ? 1 : 0, t.motif, l.id, t.ticketId);
+    });
+    return this.lire(l.id)!;
+  }
+}
+
+function versLivraison(l: Ligne, tickets: Ligne[]): Livraison {
+  return {
+    id: Number(l.id),
+    projetId: Number(l.projet_id),
+    numero: l.numero === null ? null : Number(l.numero),
+    statut: l.statut as StatutLivraison,
+    version: texte(l.version),
+    base: texte(l.base),
+    urlPreprod: texte(l.url_preprod),
+    notes: texte(l.notes),
+    motifEchec: texte(l.motif_echec),
+    etapes: l.etapes ? JSON.parse(String(l.etapes)) : null,
+    creeLe: String(l.cree_le),
+    misAJourLe: String(l.mis_a_jour_le),
+    livreeLe: texte(l.livree_le),
+    tickets: tickets.map((t) => ({
+      ticketId: Number(t.ticket_id),
+      ordre: Number(t.ordre),
+      titre: String(t.titre),
+      nature: t.nature as Nature,
+      branche: String(t.branche),
+      inclus: t.inclus === null ? null : Number(t.inclus) === 1,
+      motif: texte(t.motif),
+    })),
+  };
+}
+
 export interface Depots {
   tickets: DepotTickets;
+  livraisons: DepotLivraisons;
   runs: DepotRuns;
   projets: DepotProjets;
   quota: DepotQuota;
@@ -552,6 +678,7 @@ export interface Depots {
 export function creerDepots(base: Base, iterationMax: number): Depots {
   return {
     tickets: new DepotTickets(base, iterationMax),
+    livraisons: new DepotLivraisons(base),
     runs: new DepotRuns(base),
     projets: new DepotProjets(base),
     quota: new DepotQuota(base),

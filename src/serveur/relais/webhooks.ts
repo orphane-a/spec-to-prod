@@ -5,7 +5,12 @@ import type { Depots } from '../base/depots';
 import type { Diffuseur } from '../diffuseur';
 import { ErreurMetier } from '../erreurs';
 import type { Horloge, ServiceTickets } from '../service-tickets';
+import type { ServiceLivraisons } from '../service-livraisons';
+import { evenementPipelineLivraisonSchema } from '../../domaine/livraison';
 import { ENTETE_SIGNATURE, verifierSignature } from './signature';
+
+/** Enveloppe commune : l'événement est lu ensuite selon le run (ticket ou livraison). */
+const enveloppeSchema = z.object({ runId: z.string().min(1), evenement: z.unknown() });
 
 const corpsSchema = z.object({
   runId: z.string().min(1),
@@ -50,7 +55,7 @@ export const SOURCES: Record<'claude' | 'pipeline', Source> = {
  */
 export function enregistrerWebhooks(
   app: FastifyInstance,
-  options: { secret: string; service: ServiceTickets; depots: Depots; diffuseur: Diffuseur; horloge: Horloge },
+  options: { secret: string; service: ServiceTickets; livraisons: ServiceLivraisons; depots: Depots; diffuseur: Diffuseur; horloge: Horloge },
 ): void {
   app.register(async (portee) => {
     // Le corps brut est nécessaire pour vérifier la signature.
@@ -78,7 +83,19 @@ export function enregistrerWebhooks(
 
     for (const source of Object.values(SOURCES)) {
       portee.post(source.chemin, async (requete) => {
-        const { runId, evenement, quota } = corpsSchema.parse(lireSigne(requete));
+        const corps = lireSigne(requete);
+
+        // Run d'une livraison groupée : ses événements sont ceux du pipeline assemblé.
+        if (source === SOURCES.pipeline) {
+          const enveloppe = enveloppeSchema.parse(corps);
+          const runLivraison = options.depots.runs.lire(enveloppe.runId);
+          if (runLivraison?.livraisonId != null) {
+            const evenement = evenementPipelineLivraisonSchema.parse(enveloppe.evenement);
+            return options.livraisons.recevoir(enveloppe.runId, evenement);
+          }
+        }
+
+        const { runId, evenement, quota } = corpsSchema.parse(corps);
 
         if (!source.evenements.includes(evenement.type)) {
           throw new ErreurMetier(400, 'EVENEMENT_REFUSE', `Événement ${evenement.type} non accepté sur ce webhook.`);

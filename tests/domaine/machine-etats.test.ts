@@ -21,6 +21,11 @@ const AUTORISE: Record<TypeEvenement, { acteur: Acteur; depuis: Colonne[]; vers:
   DEV_TERMINE: { acteur: 'systeme', depuis: ['dev'], vers: 'meme' },
   PREPROD_DEPLOYEE: { acteur: 'systeme', depuis: ['dev'], vers: 'test' },
   DEPLOYER_PROD: { acteur: 'utilisatrice', depuis: ['test'], vers: 'deploiement' },
+  // Livraisons groupées : la préprod du projet change sans changer la colonne.
+  PREPROD_MISE_A_JOUR: { acteur: 'systeme', depuis: ['test'], vers: 'meme' },
+  PREPROD_ECARTE: { acteur: 'systeme', depuis: ['test'], vers: 'meme' },
+  RETIRER_PREPROD: { acteur: 'utilisatrice', depuis: ['test'], vers: 'meme' },
+  REMETTRE_PREPROD: { acteur: 'utilisatrice', depuis: ['test'], vers: 'meme' },
   // Seul retour en arrière, après une recette en échec.
   RENVOYER_EN_DEV: { acteur: 'utilisatrice', depuis: ['test'], vers: 'dev' },
   ETAPE_DEPLOIEMENT: { acteur: 'systeme', depuis: ['deploiement'], vers: 'meme' },

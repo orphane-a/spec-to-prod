@@ -1,6 +1,8 @@
 import { retourRecette } from '../../domaine/recette';
 import type { ControlesDev, Evenement, ScenarioSaisie, Ticket } from '../../domaine/types';
-import { QuotaAtteintErreur, type DemandeRun, type Executeur, type ReponseLancement } from './executeur';
+import type { EvenementLivraison } from '../../domaine/livraison';
+import type { Projet } from '../base/depots';
+import { QuotaAtteintErreur, type DemandeLivraison, type DemandeRun, type Executeur, type ExecuteurPipeline, type ReponseLancement } from './executeur';
 import { CHEMIN_BUG, SOURCES } from './webhooks';
 
 /**
@@ -16,6 +18,10 @@ import { CHEMIN_BUG, SOURCES } from './webhooks';
  *   #simu:echec-preprod       le déploiement en préprod échoue
  *   #simu:echec-deploiement   le déploiement en prod échoue à l'envoi sur le serveur
  *   #simu:bug-trouve          pendant le dev, l'agent de test signale un bug hors du ticket
+ *   #simu:conflit             livraisons groupées : la branche est écartée de l'assemblage pour conflit
+ *
+ * Livraisons groupées : le faux pipeline assemble les tickets demandés, publie une version
+ * qui devient la branche principale simulée une fois livrée en prod.
  *
  * Reprise après un renvoi en dev : le faux Claude ajoute un scénario de vérification
  * par point échoué de la recette, comme le demande le prompt de la tâche dev.
@@ -29,14 +35,19 @@ export interface OptionsSimulation {
   journaliser?: (message: string) => void;
 }
 
-type Etape = { apres: number; corps: Evenement; quota?: number };
+type Etape = { apres: number; corps: Evenement | EvenementLivraison; quota?: number };
 
-type MotCle = 'echec-spec' | 'echec-design' | 'iterations' | 'quota' | 'echec-preprod' | 'echec-deploiement' | 'bug-trouve';
+type MotCle = 'echec-spec' | 'echec-design' | 'iterations' | 'quota' | 'echec-preprod' | 'echec-deploiement' | 'bug-trouve' | 'conflit';
+
+/** Commit simulé : sept chiffres, lisibles comme un hash court. */
+const commitSimule = (n: number) => `5${String(n).padStart(6, '0')}`;
 
 export class Simulation {
   private readonly minuteries = new Set<NodeJS.Timeout>();
   private readonly dejaJoues = new Set<string>();
   private pourcentageQuota = 12;
+  /** Branche principale simulée de chaque projet : le dernier commit livré en prod. */
+  private readonly principales = new Map<number, string>();
 
   constructor(private readonly options: OptionsSimulation) {}
 
@@ -52,13 +63,72 @@ export class Simulation {
     },
   };
 
-  readonly deploiement: Executeur = {
+  readonly deploiement: ExecuteurPipeline = {
     lancer: async ({ run, ticket }: DemandeRun): Promise<ReponseLancement> => {
       const etapes = run.type === 'preprod' ? this.etapesPreprod(ticket) : this.etapesDeploiement(ticket);
       this.programmer(SOURCES.pipeline.chemin, run.id, etapes);
       return {};
     },
+    lancerLivraison: async (demande: DemandeLivraison): Promise<ReponseLancement> => {
+      const etapes = demande.run.type === 'preprod' ? this.etapesAssemblage(demande) : this.etapesLivraison(demande);
+      this.programmer(SOURCES.pipeline.chemin, demande.run.id, etapes);
+      return { urlSession: `simulation:${demande.run.id.slice(0, 8)}` };
+    },
+    lireBranchePrincipale: async (projet: Projet): Promise<string> => this.principale(projet.id),
   };
+
+  private principale(projetId: number): string {
+    return this.principales.get(projetId) ?? commitSimule(0);
+  }
+
+  /** Assemble la branche principale simulée et les branches demandées, dans l'ordre ; écarte celles marquées #simu:conflit. */
+  private etapesAssemblage({ livraison, tickets }: DemandeLivraison): Etape[] {
+    const d = this.options.delaiMs;
+    if (tickets.some((t) => this.consommer(t, 'echec-preprod'))) {
+      return [{ apres: d, corps: { type: 'ECHEC', motif: 'Les tests échouent sur la version assemblée (simulation).' } }];
+    }
+    const parId = new Map(tickets.map((t) => [t.id, t]));
+    const ecartes = livraison.tickets
+      .filter((t) => {
+        const ticket = parId.get(t.ticketId);
+        return ticket !== undefined && this.consommer(ticket, 'conflit');
+      })
+      .map((t) => ({ ticket: t.ticketId, motif: 'Conflit avec la branche principale ou un ticket assemblé avant lui (simulation).', fichiers: ['src/app.ts'] }));
+    const inclus = livraison.tickets.map((t) => t.ticketId).filter((id) => !ecartes.some((e) => e.ticket === id));
+    return [
+      {
+        apres: d,
+        corps: {
+          type: 'PREPROD_ASSEMBLEE',
+          urlPreprod: `https://preprod.exemple.test/projet-${livraison.projetId}`,
+          version: commitSimule(livraison.id),
+          base: this.principale(livraison.projetId),
+          inclus,
+          ecartes,
+        },
+      },
+    ];
+  }
+
+  /** Avance rapide de la branche principale simulée sur le commit testé, comme le vrai pipeline. */
+  private etapesLivraison({ livraison, tickets }: DemandeLivraison): Etape[] {
+    const d = this.options.delaiMs;
+    const principale = this.principale(livraison.projetId);
+    if (principale !== livraison.version && principale !== livraison.base) {
+      return [{ apres: d, corps: { type: 'ECHEC', motif: 'La branche principale a bougé depuis l’assemblage (simulation).' } }];
+    }
+    const etapes: Etape[] = [{ apres: d, corps: { type: 'ETAPE_DEPLOIEMENT', etapes: { fusion: 'vert', envoi: 'en_cours', verification: 'en_attente' } } }];
+    if (tickets.some((t) => this.consommer(t, 'echec-deploiement'))) {
+      this.principales.set(livraison.projetId, livraison.version!);
+      return [...etapes, { apres: d, corps: { type: 'ECHEC', motif: 'Le serveur de production ne répond pas (simulation).' } }];
+    }
+    this.principales.set(livraison.projetId, livraison.version!);
+    return [
+      ...etapes,
+      { apres: d, corps: { type: 'ETAPE_DEPLOIEMENT', etapes: { fusion: 'vert', envoi: 'vert', verification: 'en_cours' } } },
+      { apres: d, corps: { type: 'DEPLOIEMENT_TERMINE', version: livraison.version! } },
+    ];
+  }
 
   /** Annule les réponses en attente, à l'arrêt du serveur ou en fin de test. */
   arreter(): void {

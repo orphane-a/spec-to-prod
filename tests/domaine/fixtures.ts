@@ -34,6 +34,10 @@ export function ticket(partiel: Partial<Ticket> = {}): Ticket {
     commentaires: [],
     urlPreprod: null,
     versionPreprod: null,
+    livraisonsGroupees: false,
+    etatPreprod: null,
+    preprodDepuis: null,
+    versionRecette: null,
     brouillonQa: '',
     notesQa: [],
     versionDeployee: null,
@@ -73,6 +77,10 @@ export const EVENEMENTS: Record<TypeEvenement, Evenement> = {
   PREPROD_DEPLOYEE: { type: 'PREPROD_DEPLOYEE', urlPreprod: 'https://preprod.exemple.fr', version: 'a1b2c3d' },
   DEPLOYER_PROD: { type: 'DEPLOYER_PROD', confirmation: true },
   RENVOYER_EN_DEV: { type: 'RENVOYER_EN_DEV', confirmation: true },
+  PREPROD_MISE_A_JOUR: { type: 'PREPROD_MISE_A_JOUR', urlPreprod: 'https://preprod.exemple.fr', version: 'b2c3d4e' },
+  PREPROD_ECARTE: { type: 'PREPROD_ECARTE', motif: 'Conflit avec le ticket 7 sur src/app.ts.' },
+  RETIRER_PREPROD: { type: 'RETIRER_PREPROD' },
+  REMETTRE_PREPROD: { type: 'REMETTRE_PREPROD' },
   ETAPE_DEPLOIEMENT: { type: 'ETAPE_DEPLOIEMENT', etapes: { fusion: 'vert', envoi: 'en_cours', verification: 'en_attente' } },
   DEPLOIEMENT_TERMINE: { type: 'DEPLOIEMENT_TERMINE', version: 'v1.4.0' },
   ECHEC: { type: 'ECHEC', motif: 'Le run a échoué.' },
@@ -120,6 +128,15 @@ export function ticketFavorable(colonne: Ticket['colonne'], type: TypeEvenement,
       break;
     case 'RENVOYER_EN_DEV':
       Object.assign(base, { runEnCours: null, scenarios: SCENARIOS_AVEC_ECHEC, versionPreprod: 'a1b2c3d' });
+      break;
+    // Livraisons groupées : seulement dans un projet basculé.
+    case 'PREPROD_MISE_A_JOUR':
+    case 'PREPROD_ECARTE':
+    case 'RETIRER_PREPROD':
+      Object.assign(base, { livraisonsGroupees: true, etatPreprod: 'incluse', versionPreprod: 'a1b2c3d' });
+      break;
+    case 'REMETTRE_PREPROD':
+      Object.assign(base, { livraisonsGroupees: true, etatPreprod: 'hors', versionPreprod: 'a1b2c3d' });
       break;
     case 'ETAPE_DEPLOIEMENT':
     case 'DEPLOIEMENT_TERMINE':

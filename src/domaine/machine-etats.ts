@@ -39,6 +39,11 @@ const REGLES: Record<TypeEvenement, Regle> = {
   DEV_TERMINE: { acteur: 'systeme', depuis: ['dev'] },
   PREPROD_DEPLOYEE: { acteur: 'systeme', depuis: ['dev'] },
   DEPLOYER_PROD: { acteur: 'utilisatrice', depuis: ['test'] },
+  // Livraisons groupées : la préprod du projet change, le ticket ne change pas de colonne.
+  PREPROD_MISE_A_JOUR: { acteur: 'systeme', depuis: ['test'] },
+  PREPROD_ECARTE: { acteur: 'systeme', depuis: ['test'] },
+  RETIRER_PREPROD: { acteur: 'utilisatrice', depuis: ['test'] },
+  REMETTRE_PREPROD: { acteur: 'utilisatrice', depuis: ['test'] },
   // Seul retour en arrière : la recette échoue, le ticket repart en dev sur la même branche.
   RENVOYER_EN_DEV: { acteur: 'utilisatrice', depuis: ['test'] },
   ETAPE_DEPLOIEMENT: { acteur: 'systeme', depuis: ['deploiement'] },
@@ -74,6 +79,15 @@ const designPret = (ticket: Ticket) => Boolean(ticket.design?.trim() && ticket.u
 const estLienWeb = (url: string) => /^https?:\/\/\S+$/i.test(url.trim());
 
 export const MOTIF_QUOTA = 'Quota Claude atteint';
+export const MESSAGE_LIVRAISON_GROUPEE = 'Ce projet livre en prod par paquet : ouvrez le panneau Préprod et utilisez Livrer en prod.';
+export const MESSAGE_RELANCE_LIVRAISON = 'Ce ticket fait partie d’une livraison : relancez la livraison depuis le panneau Préprod.';
+
+/**
+ * Projet à livraisons groupées : un ticket qui doit passer en préprod attend le prochain assemblage
+ * du projet au lieu de lancer son propre pipeline. Il garde runEnCours = preprod jusqu'à la confirmation.
+ */
+const versPreprod = (ticket: Ticket, maintenant: string): Partial<Ticket> =>
+  ticket.livraisonsGroupees ? { etatPreprod: 'attente', preprodDepuis: maintenant } : {};
 export const SCENARIOS_MINIMUM = 2;
 
 const refus = (code: Extract<ResultatTransition, { ok: false }>['code'], message: string): ResultatTransition => ({
@@ -249,11 +263,17 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
         { type: 'test', detail: resumeControles(evenement.controles) },
         { type: 'action', detail: `Dev terminé, ${scenarios.length} scénarios de test écrits.` },
       ];
-      if (ctx.preprodOccupeePar) {
+      if (ctx.preprodOccupeePar && !ticket.livraisonsGroupees) {
         const motif = motifPreprodOccupee(ctx.preprodOccupeePar);
         return succes({ ...termine, runEnCours: null, blocage: { motif, cause: 'echec', le: ctx.maintenant, repriseEstimee: null } }, [
           ...journal,
           { type: 'blocage', detail: `Bloqué : ${motif}` },
+        ]);
+      }
+      if (ticket.livraisonsGroupees) {
+        return succes({ ...termine, runEnCours: 'preprod', ...versPreprod(ticket, ctx.maintenant) }, [
+          ...journal,
+          { type: 'deploiement', detail: 'Le ticket rejoint la préprod du projet : elle va être reconstruite avec lui.' },
         ]);
       }
       return succes({ ...termine, runEnCours: 'preprod' }, [...journal, { type: 'deploiement', detail: 'Déploiement en préprod lancé.' }], [demarrer('preprod')]);
@@ -264,7 +284,7 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
       if (!estLienWeb(evenement.urlPreprod)) return condition('La préprod doit être un lien web.');
       if (!evenement.version.trim()) return condition('La version déployée en préprod est obligatoire.');
       const url = evenement.urlPreprod.trim();
-      return succes({ ...t, colonne: 'test', runEnCours: null, urlPreprod: url, versionPreprod: evenement.version.trim() }, [
+      return succes({ ...t, colonne: 'test', runEnCours: null, urlPreprod: url, versionPreprod: evenement.version.trim(), etatPreprod: ticket.livraisonsGroupees ? 'incluse' : null }, [
         { type: 'deploiement', detail: `Préprod à jour, version ${evenement.version.trim()} : ${url}` },
         passage('dev', 'test'),
       ]);
@@ -272,11 +292,17 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
 
     case 'DEPLOYER_PROD':
       if (!evenement.confirmation) return condition('La mise en prod demande votre confirmation explicite.');
+      if (ticket.livraisonsGroupees && evenement.livraison === undefined) return condition(MESSAGE_LIVRAISON_GROUPEE);
+      if (!ticket.livraisonsGroupees && evenement.livraison !== undefined) return condition('Ce projet ne livre pas par paquet.');
+      if (ticket.livraisonsGroupees && ticket.etatPreprod !== 'incluse') return condition('Ce ticket n’est pas dans la version en ligne de la préprod.');
       return succes(
-        { ...t, colonne: 'deploiement', runEnCours: 'deploiement', etapesDeploiement: { ...ETAPES_INITIALES }, brouillonQa: '' },
+        { ...t, colonne: 'deploiement', runEnCours: 'deploiement', etapesDeploiement: { ...ETAPES_INITIALES }, brouillonQa: '', etatPreprod: null },
         [
           passage('test', 'deploiement'),
-          { type: 'action', detail: 'Vous avez confirmé la mise en prod.' },
+          {
+            type: 'action',
+            detail: evenement.livraison === undefined ? 'Vous avez confirmé la mise en prod.' : `Vous avez confirmé la livraison ${evenement.livraison}, qui contient ce ticket.`,
+          },
           { type: 'recette', detail: `Note QA enregistrée : mise en prod de la ${libelleVersion(ticket.versionPreprod)}.` },
         ],
         [demarrer('deploiement')],
@@ -292,7 +318,8 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
       const note = noteDeRecette(ticket, 'renvoi_dev', ctx.maintenant);
       return succes(
         // Même branche. Itération et contrôles repartent de zéro, sinon Relancer ne referait que la préprod.
-        { ...t, colonne: 'dev', runEnCours: 'dev', iteration: 0, controles: { ...CONTROLES_INITIAUX }, scenarios: [], brouillonQa: '' },
+        // En livraisons groupées, le ticket quitte la préprod : elle sera reconstruite sans lui.
+        { ...t, colonne: 'dev', runEnCours: 'dev', iteration: 0, controles: { ...CONTROLES_INITIAUX }, scenarios: [], brouillonQa: '', etatPreprod: null, preprodDepuis: null },
         [
           passage('test', 'dev'),
           { type: 'recette', detail: resumeRenvoi(note.version, note.scenarios, note.note) },
@@ -302,6 +329,38 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
         note,
       );
     }
+
+    case 'PREPROD_MISE_A_JOUR': {
+      if (!ticket.livraisonsGroupees) return condition('Ce projet ne livre pas par paquet.');
+      if (ticket.etatPreprod === 'hors') return condition('Ce ticket est hors préprod.');
+      if (!estLienWeb(evenement.urlPreprod)) return condition('La préprod doit être un lien web.');
+      const version = evenement.version.trim();
+      if (!version) return condition('La version déployée en préprod est obligatoire.');
+      const remis = ticket.etatPreprod === 'attente';
+      return succes({ ...t, urlPreprod: evenement.urlPreprod.trim(), versionPreprod: version, etatPreprod: 'incluse' }, [
+        {
+          type: 'deploiement',
+          detail: remis ? `Remis en préprod, version ${version}.` : `Préprod reconstruite, version ${version}. Vos résultats de recette sont gardés.`,
+        },
+      ]);
+    }
+
+    case 'PREPROD_ECARTE':
+      if (!ticket.livraisonsGroupees) return condition('Ce projet ne livre pas par paquet.');
+      if (ticket.etatPreprod === 'hors') return condition('Ce ticket est déjà hors préprod.');
+      return succes({ ...t, etatPreprod: 'hors' }, [{ type: 'deploiement', detail: `Écarté de la préprod : ${evenement.motif.trim() || 'motif inconnu.'}` }]);
+
+    case 'RETIRER_PREPROD':
+      if (!ticket.livraisonsGroupees) return condition('Ce projet n’a qu’un ticket à la fois en préprod.');
+      if (ticket.etatPreprod === 'hors') return condition('Ce ticket est déjà hors préprod.');
+      return succes({ ...t, etatPreprod: 'hors' }, [{ type: 'action', detail: 'Vous avez retiré le ticket de la préprod. Elle va être reconstruite sans lui.' }]);
+
+    case 'REMETTRE_PREPROD':
+      if (!ticket.livraisonsGroupees) return condition('Ce projet n’a qu’un ticket à la fois en préprod.');
+      if (ticket.etatPreprod !== 'hors') return condition('Ce ticket est déjà dans la préprod.');
+      return succes({ ...t, etatPreprod: 'attente', preprodDepuis: ctx.maintenant }, [
+        { type: 'action', detail: 'Vous avez remis le ticket en préprod. Elle va être reconstruite avec lui.' },
+      ]);
 
     case 'ETAPE_DEPLOIEMENT':
       if (ticket.runEnCours !== 'deploiement') return condition('Aucun déploiement en cours.');
@@ -329,7 +388,9 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
       const motif = evenement.motif.trim() || 'Étape en échec.';
       // Seul un conflit en préprod renvoie au dev : en prod, le ticket ne quitte pas sa colonne.
       const cause = evenement.conflit && ticket.runEnCours === 'preprod' ? 'conflit' : 'echec';
-      return succes({ ...t, runEnCours: null, blocage: { motif, cause, le: ctx.maintenant, repriseEstimee: null } }, [
+      // Un ticket bloqué en dev quitte la préprod qu'il attendait.
+      const preprod: Partial<Ticket> = ticket.colonne === 'dev' ? { etatPreprod: null, preprodDepuis: null } : {};
+      return succes({ ...t, runEnCours: null, ...preprod, blocage: { motif, cause, le: ctx.maintenant, repriseEstimee: null } }, [
         { type: 'blocage', detail: `Bloqué : ${motif}` },
       ]);
     }
@@ -350,7 +411,13 @@ export function transition(ticket: Ticket, evenement: Evenement, acteur: Acteur,
       if (!ticket.blocage) return condition('Seul un ticket bloqué peut être relancé.');
       const run = RUN_A_RELANCER[ticket.colonne]?.(ticket);
       if (!run) return refus('TRANSITION_INTERDITE', 'Rien à relancer dans cette colonne.');
-      if (run === 'preprod' && ctx.preprodOccupeePar) return condition(motifPreprodOccupee(ctx.preprodOccupeePar));
+      if (run === 'preprod' && ctx.preprodOccupeePar && !ticket.livraisonsGroupees) return condition(motifPreprodOccupee(ctx.preprodOccupeePar));
+      if (run === 'deploiement' && ticket.livraisonsGroupees && evenement.livraison === undefined) return condition(MESSAGE_RELANCE_LIVRAISON);
+      if (run === 'preprod' && ticket.livraisonsGroupees) {
+        return succes({ ...t, blocage: null, runEnCours: 'preprod', ...versPreprod(ticket, ctx.maintenant) }, [
+          { type: 'deblocage', detail: `Vous avez relancé le ticket après : ${ticket.blocage.motif}` },
+        ]);
+      }
       const relance: Ticket = { ...t, blocage: null, runEnCours: run };
       if (run === 'dev') Object.assign(relance, { iteration: 0, controles: { ...CONTROLES_INITIAUX } });
       if (run === 'deploiement') relance.etapesDeploiement = { ...ETAPES_INITIALES };

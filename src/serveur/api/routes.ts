@@ -7,6 +7,7 @@ import type { Diffuseur } from '../diffuseur';
 import { ErreurMaquette, POLITIQUE_MAQUETTE, pageErreurMaquette, type LecteurMaquette } from '../maquette';
 import { ErreurMetier } from '../erreurs';
 import type { ServiceTickets } from '../service-tickets';
+import type { ServiceLivraisons } from '../service-livraisons';
 
 const saisieSchema = z.object({
   titre: z.string().trim().min(1, 'Le titre est obligatoire.').max(120, 'Le titre fait 120 caractères au plus.'),
@@ -37,14 +38,30 @@ const ACTIONS = {
     confirmation: z.object({ confirmation: z.boolean().default(false) }).parse(corps ?? {}).confirmation,
   }),
   relancer: () => ({ type: 'RELANCER' }),
+  'retirer-preprod': () => ({ type: 'RETIRER_PREPROD' }),
+  'remettre-preprod': () => ({ type: 'REMETTRE_PREPROD' }),
 } satisfies Record<string, (corps: unknown) => Evenement>;
 
 const actionSchema = idSchema.extend({ action: z.enum(Object.keys(ACTIONS) as [keyof typeof ACTIONS]) });
 
-export function enregistrerRoutesApi(app: FastifyInstance, service: ServiceTickets, depots: Depots, diffuseur: Diffuseur, lireMaquette: LecteurMaquette): void {
+export function enregistrerRoutesApi(
+  app: FastifyInstance,
+  service: ServiceTickets,
+  depots: Depots,
+  diffuseur: Diffuseur,
+  lireMaquette: LecteurMaquette,
+  livraisons: ServiceLivraisons,
+): void {
   app.get('/api/projets', async () => depots.projets.lister());
 
   app.get('/api/quota', async () => depots.quota.lire());
+
+  /** Livraisons groupées : panneau Préprod d'un projet, livraison confirmée, relance après un échec. */
+  app.get('/api/projets/:id/preprod', async (requete) => livraisons.etat(idSchema.parse(requete.params).id));
+
+  app.post('/api/projets/:id/livrer', async (requete) => livraisons.livrer(idSchema.parse(requete.params).id, requete.body));
+
+  app.post('/api/livraisons/:id/relancer', async (requete) => livraisons.relancer(idSchema.parse(requete.params).id));
 
   app.get('/api/tickets', async () => service.lister());
 
@@ -69,7 +86,7 @@ export function enregistrerRoutesApi(app: FastifyInstance, service: ServiceTicke
   app.patch('/api/tickets/:id/design', async (requete) => service.corrigerDesign(idSchema.parse(requete.params).id, requete.body));
 
   app.delete('/api/tickets/:id', async (requete, reponse) => {
-    service.supprimer(idSchema.parse(requete.params).id);
+    await service.supprimer(idSchema.parse(requete.params).id);
     return reponse.code(204).send();
   });
 

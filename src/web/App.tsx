@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { afficheDansTableau, DEFINITIONS_COLONNES } from '../domaine/colonnes';
 import { resultatDepot, type ActionDepot } from '../domaine/glisser-deposer';
 import type { Nature, Ticket } from '../domaine/types';
-import { api, type Action } from './api';
+import { api, type Action, type EtatPreprod } from './api';
 import { compterResultats } from '../domaine/recette';
 import { MESSAGE_AUTRE_GROUPE, memeGroupe, trier, voisinDansGroupe, type Position } from '../domaine/tri';
 import { Carte, resumeRecette, type OngletFiche } from './composants/Carte';
@@ -11,6 +11,7 @@ import { Confirmation } from './composants/Confirmation';
 import { Entete } from './composants/Entete';
 import { FicheTicket } from './composants/FicheTicket';
 import { FormulaireTicket } from './composants/FormulaireTicket';
+import { PanneauPreprod } from './composants/PanneauPreprod';
 import { IconeAlerte, IconeBug } from './composants/Icones';
 import { Fenetre as FenetreModale } from './composants/Fenetre';
 import { formaterHeure } from './format';
@@ -24,7 +25,9 @@ type Fenetre =
   | { type: 'fiche'; id: number; onglet: OngletFiche }
   | { type: 'deploiement'; id: number }
   | { type: 'renvoi'; id: number; depuisFiche: boolean }
-  | { type: 'suppression'; id: number };
+  | { type: 'suppression'; id: number }
+  | { type: 'preprod'; projetId: number }
+  | { type: 'livraison'; etat: EtatPreprod };
 
 /** Ticket dont la fiche, ou une fenêtre ouverte depuis elle, occupe l'écran : c'est lui que l'adresse désigne. */
 function ticketDeLaFenetre(f: Fenetre): number | null {
@@ -134,6 +137,8 @@ export function App() {
     else setFenetre({ type: 'deploiement', id: ticket.id });
   }
 
+  const voirLivraison = (ticket: Ticket) => ticket.projetId !== null && setFenetre({ type: 'preprod', projetId: ticket.projetId });
+
   const titreDe = (id: number | null) => (id === null ? null : (ticketPar(id)?.titre ?? null));
   const fonctionnalites = visibles.filter((t) => t.nature !== 'bug');
   const bugs = visibles.filter((t) => t.nature === 'bug');
@@ -201,6 +206,9 @@ export function App() {
                 demanderDeploiement={() => setFenetre({ type: 'deploiement', id: ticket.id })}
                 demanderRenvoi={() => setFenetre({ type: 'renvoi', id: ticket.id, depuisFiche: false })}
                 relancer={() => agir(ticket, 'relancer')}
+                voirLivraison={() => voirLivraison(ticket)}
+                retirerPreprod={() => agir(ticket, 'retirer-preprod')}
+                remettrePreprod={() => agir(ticket, 'remettre-preprod')}
               />
             );
           })}
@@ -215,6 +223,7 @@ export function App() {
   const aRenvoyer = fenetre.type === 'renvoi' ? ticketPar(fenetre.id) : undefined;
   const recetteADeployer = aDeployer ? compterResultats(aDeployer.scenarios) : null;
   const aSupprimer = fenetre.type === 'suppression' ? ticketPar(fenetre.id) : undefined;
+  const aLivrer = fenetre.type === 'livraison' ? fenetre.etat : undefined;
 
   return (
     <div className="page">
@@ -225,6 +234,7 @@ export function App() {
         quota={quota}
         ajouter={() => setFenetre({ type: 'ajout', nature: 'fonctionnalite' })}
         signalerBug={() => setFenetre({ type: 'ajout', nature: 'bug' })}
+        ouvrirPreprod={(projetId) => setFenetre({ type: 'preprod', projetId })}
       />
 
       {quota?.epuise && (
@@ -361,6 +371,53 @@ export function App() {
               Attention : il reste des scénarios échoués ou à tester. Vous pouvez tout de même déployer.
             </p>
           )}
+        </Confirmation>
+      )}
+
+      {fenetre.type === 'preprod' && (
+        <PanneauPreprod
+          projetId={fenetre.projetId}
+          projet={nomProjet(fenetre.projetId) ?? 'projet'}
+          tickets={tickets}
+          fermer={fermer}
+          ouvrirTicket={(id) => setFenetre({ type: 'fiche', id, onglet: 'scenarios' })}
+          demanderLivraison={(etat) => setFenetre({ type: 'livraison', etat })}
+          remettre={(ticket) => agir(ticket, 'remettre-preprod')}
+        />
+      )}
+
+      {aLivrer && (
+        <Confirmation
+          titre="Livrer en prod ?"
+          libelleConfirmer="Oui, livrer en prod"
+          fermer={() => setFenetre({ type: 'preprod', projetId: aLivrer.projetId })}
+          confirmer={async () => {
+            await api.livrer(aLivrer.projetId);
+            setFenetre({ type: 'preprod', projetId: aLivrer.projetId });
+          }}
+        >
+          <p style={{ marginTop: 0 }}>
+            La version {aLivrer.enLigne?.version?.slice(0, 7)} de la préprod de {nomProjet(aLivrer.projetId)} part en prod telle qu’elle est en préprod, avec{' '}
+            {aLivrer.membres.length > 1 ? `ces ${aLivrer.membres.length} tickets` : 'ce ticket'} :
+          </p>
+          <ul>
+            {aLivrer.membres.map((id) => (
+              <li key={id}>
+                #{id} {titreDe(id)}
+              </li>
+            ))}
+          </ul>
+          {aLivrer.avertissements.length > 0 && (
+            <div className="message-erreur" role="status">
+              <p style={{ marginTop: 0 }}>Attention, vous pouvez tout de même livrer :</p>
+              <ul style={{ marginBottom: 0 }}>
+                {aLivrer.avertissements.map((a) => (
+                  <li key={a}>{a}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <p style={{ marginBottom: 0 }}>Une note QA de mise en prod est enregistrée pour chaque ticket.</p>
         </Confirmation>
       )}
 

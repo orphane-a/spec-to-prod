@@ -5,7 +5,9 @@ import type { Quota } from './base/depots';
 export type MessageFlux =
   | { type: 'ticket'; ticket: Ticket }
   | { type: 'ticket_supprime'; id: number }
-  | { type: 'quota'; quota: Quota };
+  | { type: 'quota'; quota: Quota }
+  /** La préprod ou les livraisons d'un projet ont changé : le panneau Préprod se recharge. */
+  | { type: 'preprod'; projetId: number };
 
 /** Diffuse les changements vers les navigateurs connectés au flux SSE. */
 export class Diffuseur {

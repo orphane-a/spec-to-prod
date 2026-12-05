@@ -530,3 +530,61 @@ test('la priorité et l’ordre du backlog survivent au rechargement et à une m
   await ajout.getByRole('button', { name: 'Ajouter au backlog' }).click();
   await expect.poll(ordre).toEqual([c, 'Ordre D', b, a]);
 });
+
+/** Bascule un projet en livraisons groupées, directement dans la base du serveur de test. */
+async function basculerProjet(nom: string) {
+  const { DatabaseSync } = await import('node:sqlite');
+  const base = new DatabaseSync('test-results/e2e.db');
+  base.prepare('UPDATE projets SET livraisons_groupees = 1 WHERE nom = ?').run(nom);
+  base.close();
+}
+
+async function signalerBug(page: Page, titre: string, projet: string) {
+  await page.getByRole('button', { name: 'Signaler un bug' }).click();
+  const fenetre = page.getByRole('dialog', { name: 'Signaler un bug' });
+  await fenetre.getByLabel('Titre').fill(titre);
+  await fenetre.getByLabel('Description').fill(`${titre} : la page reste blanche.`);
+  await fenetre.getByLabel('Projet').selectOption({ label: projet });
+  await fenetre.getByRole('button', { name: 'Ajouter aux bugs' }).click();
+  await expect(fenetre).toBeHidden();
+  await colonneBugs(page, 'Backlog').getByRole('article', { name: titre }).getByRole('button', { name: 'Lancer la correction' }).click();
+}
+
+test('livraison groupée : deux tickets ensemble en préprod, une livraison confirmée, deux tickets en Done', async ({ page }) => {
+  const projet = 'Demandez le programme';
+  await basculerProjet(projet);
+  await page.goto('/');
+  await page.getByRole('group', { name: 'Filtrer par projet' }).getByRole('button', { name: projet }).click();
+
+  const titres = ['Le menu ne s’ouvre plus', 'La carte des candidats est vide'];
+  for (const titre of titres) await signalerBug(page, titre, projet);
+
+  for (const titre of titres) {
+    const carte = colonneBugs(page, 'En test').getByRole('article', { name: titre });
+    await expect(carte.getByText(/Dans la préprod \(\w{7}\)/)).toBeVisible({ timeout: 20_000 });
+    await expect(carte.getByRole('button', { name: 'Déployer en prod' })).toHaveCount(0);
+    await expect(carte.getByRole('button', { name: 'Retirer de la préprod' })).toBeVisible();
+  }
+
+  // Les deux tickets partagent la même version de préprod.
+  const versions = await colonneBugs(page, 'En test').getByText(/Dans la préprod/).allTextContents();
+  expect(new Set(versions).size).toBe(1);
+
+  await colonneBugs(page, 'En test').getByRole('article', { name: titres[0] }).getByRole('button', { name: 'Voir la livraison' }).click();
+  const panneau = page.getByRole('dialog', { name: `Préprod de ${projet}` });
+  for (const titre of titres) await expect(panneau.getByRole('button', { name: new RegExp(titre) })).toBeVisible();
+  await panneau.getByRole('button', { name: 'Livrer en prod' }).click();
+
+  const confirmation = page.getByRole('dialog', { name: 'Livrer en prod ?' });
+  for (const titre of titres) await expect(confirmation.getByRole('listitem').filter({ hasText: new RegExp(`^#\\d+ ${titre}$`) })).toBeVisible();
+  // Scénarios jamais testés : un avertissement, pas une interdiction.
+  await expect(confirmation.getByText('Attention, vous pouvez tout de même livrer :')).toBeVisible();
+  await confirmation.getByRole('button', { name: 'Oui, livrer en prod' }).click();
+
+  const preprod = page.getByRole('dialog', { name: `Préprod de ${projet}` });
+  await expect(preprod.getByText(/Livraison 1, .* en ligne en prod/)).toBeVisible({ timeout: 20_000 });
+  await preprod.getByRole('button', { name: 'Fermer' }).click();
+  for (const titre of titres) {
+    await expect(colonneBugs(page, 'Done').getByRole('article', { name: titre }).getByText(/corrigé le/)).toBeVisible();
+  }
+});

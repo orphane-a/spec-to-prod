@@ -79,3 +79,17 @@ describe('outil des pipelines : attendre la version en ligne', () => {
     expect(memeVersion('b1b2c3d4', 'a1b2c3d4')).toBe(false);
   });
 });
+
+describe('outil des pipelines : livraison groupée', () => {
+  it('le compte rendu d’assemblage fait passer les tickets inclus en test par le vrai webhook', async () => {
+    const base = await demarrer();
+    app.base.prepare('UPDATE projets SET livraisons_groupees = 1 WHERE id = 3').run();
+    const { id } = await creerTicket(app, { titre: 'Bug', nature: 'bug', description: 'La page reste blanche.' });
+    await agir(app, id, 'lancer-correction');
+    await app.service.recevoir(app.claude.dernierRun().id, { type: 'DEV_TERMINE', controles: TOUT_VERT, scenarios: SCENARIOS });
+    const { run } = app.deploiement.derniereLivraison();
+    const env = { WEBHOOK: `${base}/relais/webhooks/pipeline`, RUN_ID: run.id, SPEC_TO_PROD_SECRET: SECRET_TEST, SPEC_TO_PROD_URL: base };
+    await signaler('PREPROD_ASSEMBLEE', { urlPreprod: 'https://preprod.optivie.orphane.fr', version: 'a1b2c3d4e5', base: '0000000', inclus: [id], ecartes: [] }, env, { essais: 1 });
+    expect(app.service.lire(id)).toMatchObject({ colonne: 'test', etatPreprod: 'incluse', versionPreprod: 'a1b2c3d' });
+  });
+});

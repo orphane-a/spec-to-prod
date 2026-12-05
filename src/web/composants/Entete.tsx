@@ -8,9 +8,12 @@ interface Props {
   quota: Quota | null;
   ajouter: () => void;
   signalerBug: () => void;
+  ouvrirPreprod: (projetId: number) => void;
 }
 
-export function Entete({ projets, filtre, choisirFiltre, quota, ajouter, signalerBug }: Props) {
+export function Entete({ projets, filtre, choisirFiltre, quota, ajouter, signalerBug, ouvrirPreprod }: Props) {
+  // Projets qui livrent par paquet : le filtré seul, sinon tous.
+  const groupes = projets.filter((p) => p.livraisonsGroupees && (filtre === null || p.id === filtre));
   return (
     <header className="entete">
       <div className="marque">
@@ -29,6 +32,11 @@ export function Entete({ projets, filtre, choisirFiltre, quota, ajouter, signale
       </div>
       <div className="entete-droite">
         <JaugeQuota quota={quota} />
+        {groupes.map((p) => (
+          <button key={p.id} type="button" className="bouton bouton-contour" onClick={() => ouvrirPreprod(p.id)}>
+            {groupes.length > 1 || filtre === null ? `Préprod ${p.nom}` : 'Préprod'}
+          </button>
+        ))}
         <button type="button" className="bouton bouton-encre" onClick={ajouter}>
           <IconePlus />
           Ajouter un ticket
