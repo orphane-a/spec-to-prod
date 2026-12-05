@@ -4,6 +4,7 @@ import { correctionDesignSchema, correctionSpecSchema, detailJournalDesign, deta
 import { estModifiable, estSupprimable, transition } from '../domaine/machine-etats';
 import { brouillonQaSchema, retourRecette, saisieResultatSchema } from '../domaine/recette';
 import { detailJournalPriorite, MESSAGE_AUTRE_GROUPE, PRIORITES, reordonner } from '../domaine/tri';
+import { membresPreprod, signatureMembres } from '../domaine/livraison';
 import type { Acteur, Commentaire, Effet, Evenement, Nature, Ticket } from '../domaine/types';
 import type { Depots, SaisieTicket } from './base/depots';
 import type { Diffuseur } from './diffuseur';
@@ -49,17 +50,43 @@ export interface BugSignale {
 
 export type ResultatReception = { ignore: false; ticket: Ticket } | { ignore: true; raison: string };
 
+/** Ce que le service des tickets attend du service des livraisons (projets basculés). */
+export interface CrochetLivraisons {
+  /** La liste des tickets de la préprod du projet a changé : la préprod doit être reconstruite. */
+  membresChanges(projetId: number): Promise<void>;
+  /** Run de livraison resté sans nouvelles. */
+  signalerSilence(runId: string, motif: string): Promise<boolean>;
+}
+
+export interface OptionsApplication {
+  /** Appelé quand le ticket quitte le run en cours, avant les effets. */
+  avantEffets?: (apres: Ticket) => void;
+  /** Transition décidée par une livraison : elle ne redemande pas d'assemblage. */
+  parLivraison?: boolean;
+}
+
 /**
  * Orchestration : lit le ticket, demande la permission à la machine à états,
  * enregistre, diffuse, puis exécute les effets (démarrage des runs).
  */
 export class ServiceTickets {
+  private livraisons: CrochetLivraisons | null = null;
+
   constructor(
     private readonly depots: Depots,
     private readonly executeurs: Executeurs,
     private readonly diffuseur: Diffuseur,
     private readonly horloge: Horloge = horlogeSysteme,
   ) {}
+
+  brancherLivraisons(livraisons: CrochetLivraisons): void {
+    this.livraisons = livraisons;
+  }
+
+  /** Transition d'un ticket demandée par une livraison (préprod reconstruite, mise en prod groupée). */
+  async appliquerPourLivraison(id: number, evenement: Evenement, acteur: Acteur): Promise<Ticket> {
+    return this.appliquer(this.lire(id), evenement, acteur, { parLivraison: true });
+  }
 
   lister(): Ticket[] {
     return this.depots.tickets.lister();
@@ -130,6 +157,7 @@ export class ServiceTickets {
     if (run.type !== 'dev' || run.statut !== 'en_cours') {
       throw new ErreurMetier(409, 'RUN_INACTIF', 'Seule une session de dev en cours peut signaler un bug.');
     }
+    if (run.ticketId === null) throw new ErreurMetier(409, 'RUN_INACTIF', 'Seule une session de dev en cours peut signaler un bug.');
     const source = this.lire(run.ticketId);
     const existants = this.depots.tickets.lister().filter((t) => t.trouveSur === source.id);
     const doublon = existants.find((t) => t.titre === bug.titre);
@@ -149,13 +177,17 @@ export class ServiceTickets {
     return { ticket, nouveau: true };
   }
 
-  supprimer(id: number): void {
+  async supprimer(id: number): Promise<void> {
     const ticket = this.lire(id);
     if (!estSupprimable(ticket)) {
       throw new ErreurMetier(409, 'NON_SUPPRIMABLE', 'Un run est en cours, attends sa fin pour supprimer ce ticket.');
     }
+    const projet = this.projetGroupe(ticket);
+    const avant = projet === null ? '' : this.signaturePreprod(projet);
     this.depots.tickets.supprimer(id);
     this.diffuseur.publier({ type: 'ticket_supprime', id });
+    // Un ticket supprimé quitte la préprod de son projet : elle est reconstruite sans lui.
+    if (projet !== null && this.signaturePreprod(projet) !== avant) await this.livraisons?.membresChanges(projet);
   }
 
   /**
@@ -256,6 +288,7 @@ export class ServiceTickets {
     const run = this.depots.runs.lire(runId);
     if (!run) throw introuvable('Run');
     if (run.statut !== 'en_cours') return { ignore: true, raison: 'Run déjà clos.' };
+    if (run.ticketId === null) throw new ErreurMetier(400, 'EVENEMENT_REFUSE', 'Ce run appartient à une livraison.');
 
     const avant = this.lire(run.ticketId);
     if (avant.runEnCours !== run.type) {
@@ -264,8 +297,10 @@ export class ServiceTickets {
     }
     this.depots.runs.signalerNouvelle(run.id, this.horloge());
     // Le run se clôt dès que le ticket le quitte, avant le démarrage de l'étape suivante (spec puis design).
-    const apres = await this.appliquer(avant, evenement, 'systeme', (suivant) => {
-      if (suivant.runEnCours !== run.type) this.depots.runs.clore(run.id, suivant.blocage ? 'echoue' : 'termine', suivant.modifieLe);
+    const apres = await this.appliquer(avant, evenement, 'systeme', {
+      avantEffets: (suivant) => {
+        if (suivant.runEnCours !== run.type) this.depots.runs.clore(run.id, suivant.blocage ? 'echoue' : 'termine', suivant.modifieLe);
+      },
     });
     // Des commentaires écrits pendant le run attendaient sa fin : l'étape concernée repart.
     const ticket = await this.relancerSiCommentaires(apres);
@@ -282,6 +317,10 @@ export class ServiceTickets {
     for (const run of this.depots.runs.silencieuxDepuis(limite)) {
       const session = run.urlSession ? ` Session : ${run.urlSession}` : '';
       const motif = `La session ne donne plus de nouvelles depuis ${silenceMaxMinutes} minutes.${session}`;
+      if (run.livraisonId !== null) {
+        if (await this.livraisons?.signalerSilence(run.id, motif)) bloques++;
+        continue;
+      }
       try {
         const resultat = await this.recevoir(run.id, { type: 'ECHEC', motif });
         if (!resultat.ignore) bloques++;
@@ -293,8 +332,20 @@ export class ServiceTickets {
     return bloques;
   }
 
-  private async appliquer(avant: Ticket, evenement: Evenement, acteur: Acteur, avantEffets?: (apres: Ticket) => void): Promise<Ticket> {
+  /** Projet à livraisons groupées du ticket, ou null. */
+  private projetGroupe(ticket: Ticket): number | null {
+    return ticket.livraisonsGroupees && ticket.projetId !== null ? ticket.projetId : null;
+  }
+
+  private signaturePreprod(projetId: number): string {
+    return signatureMembres(membresPreprod(this.depots.tickets.lister(), projetId));
+  }
+
+  private async appliquer(avant: Ticket, evenement: Evenement, acteur: Acteur, options: OptionsApplication = {}): Promise<Ticket> {
+    const { avantEffets, parLivraison = false } = options;
     const maintenant = this.horloge();
+    const projetGroupe = this.projetGroupe(avant);
+    const membresAvant = projetGroupe === null || parLivraison ? '' : this.signaturePreprod(projetGroupe);
     const preprodOccupeePar = avant.projetId === null ? null : this.depots.tickets.occupantPreprod(avant.projetId, avant.id);
     const resultat = transition(avant, evenement, acteur, { maintenant, preprodOccupeePar });
     if (!resultat.ok) throw new ErreurMetier(409, resultat.code, resultat.message);
@@ -307,7 +358,15 @@ export class ServiceTickets {
     if (evenement.type === 'RELANCER' && avant.blocage?.cause === 'quota') this.marquerQuotaRetabli();
     this.diffuseur.publier({ type: 'ticket', ticket });
 
-    for (const effet of resultat.effets) ticket = await this.executer(ticket, effet);
+    for (const effet of resultat.effets) {
+      // Projet basculé : la préprod et la prod partent par la livraison du projet, jamais par ticket.
+      if (projetGroupe !== null && (effet.run === 'preprod' || effet.run === 'deploiement')) continue;
+      ticket = await this.executer(ticket, effet);
+    }
+    if (projetGroupe !== null && !parLivraison && this.signaturePreprod(projetGroupe) !== membresAvant) {
+      await this.livraisons?.membresChanges(projetGroupe);
+      ticket = this.lire(ticket.id);
+    }
     return ticket;
   }
 

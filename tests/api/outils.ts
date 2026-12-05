@@ -1,14 +1,32 @@
 import { creerApp } from '../../src/serveur/app';
-import type { DemandeRun, Executeur, ReponseLancement } from '../../src/serveur/relais/executeur';
+import type { DemandeLivraison, DemandeRun, ExecuteurPipeline, ReponseLancement } from '../../src/serveur/relais/executeur';
 
 /** Exécuteur de test : enregistre les demandes et se comporte comme on le lui dit. */
-export class ExecuteurEspion implements Executeur {
+export class ExecuteurEspion implements ExecuteurPipeline {
   demandes: DemandeRun[] = [];
+  livraisons: DemandeLivraison[] = [];
+  /** Commit de la branche principale que GitHub renverrait. */
+  principale = '0000000';
   comportement: () => Promise<ReponseLancement> = async () => ({ urlSession: 'https://claude.ai/code/session-test' });
 
   async lancer(demande: DemandeRun): Promise<ReponseLancement> {
     this.demandes.push(demande);
     return this.comportement();
+  }
+
+  async lancerLivraison(demande: DemandeLivraison): Promise<ReponseLancement> {
+    this.livraisons.push(demande);
+    return this.comportement();
+  }
+
+  async lireBranchePrincipale(): Promise<string> {
+    return this.principale;
+  }
+
+  derniereLivraison() {
+    const d = this.livraisons.at(-1);
+    if (!d) throw new Error('Aucune livraison lancée');
+    return d;
   }
 
   dernierRun() {

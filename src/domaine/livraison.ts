@@ -1,5 +1,6 @@
+import { z } from 'zod';
 import { compterResultats } from './recette';
-import type { EtapesDeploiement, Nature, Ticket } from './types';
+import { etapesDeploiementSchema, type EtapesDeploiement, type Nature, type Ticket } from './types';
 
 /**
  * Livraisons groupées (tâche C) : la préprod d'un projet assemble la branche principale
@@ -222,3 +223,19 @@ export function prochainNumero(livraisons: readonly { numero: number | null }[])
 
 /** Nom de branche accepté par les pipelines : le même contrôle des deux côtés. */
 export const MOTIF_BRANCHE = /^claude\/[a-z0-9][a-z0-9-]*$/;
+
+/** Événements qu'un pipeline peut envoyer pour une livraison : ils valident aussi le webhook. */
+export const evenementPipelineLivraisonSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('PREPROD_ASSEMBLEE'),
+    urlPreprod: z.string(),
+    version: z.string(),
+    base: z.string(),
+    inclus: z.array(z.number().int().positive()),
+    ecartes: z.array(z.object({ ticket: z.number().int().positive(), motif: z.string().max(2000), fichiers: z.array(z.string().max(300)).max(200).optional() })),
+  }),
+  z.object({ type: z.literal('ETAPE_DEPLOIEMENT'), etapes: etapesDeploiementSchema }),
+  z.object({ type: z.literal('DEPLOIEMENT_TERMINE'), version: z.string() }),
+  z.object({ type: z.literal('ECHEC'), motif: z.string(), conflit: z.boolean().optional() }),
+]);
+export type EvenementPipelineLivraison = z.infer<typeof evenementPipelineLivraisonSchema>;
