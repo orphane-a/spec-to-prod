@@ -1,9 +1,25 @@
 import type { EvenementJournal, Nature, ResultatScenario, SujetCommentaire, Ticket } from '../domaine/types';
 import type { Position, Priorite } from '../domaine/tri';
+import type { Livraison } from '../domaine/livraison';
 
 export interface Projet {
   id: number;
   nom: string;
+  /** Projet basculé : plusieurs tickets en préprod, livrés en prod par paquet. */
+  livraisonsGroupees?: boolean;
+}
+
+/** Panneau Préprod d'un projet basculé. */
+export interface EtatPreprod {
+  projetId: number;
+  enLigne: Livraison | null;
+  enCours: Livraison | null;
+  assemblageDemande: boolean;
+  membres: number[];
+  hors: number[];
+  raisons: string[];
+  avertissements: string[];
+  historique: Livraison[];
 }
 
 export interface Quota {
@@ -22,7 +38,16 @@ export interface SaisieTicket {
   priorite?: Priorite | null;
 }
 
-export type Action = 'lancer-conception' | 'lancer-design' | 'lancer-dev' | 'lancer-correction' | 'deployer-prod' | 'renvoyer-en-dev' | 'relancer';
+export type Action =
+  | 'lancer-conception'
+  | 'lancer-design'
+  | 'lancer-dev'
+  | 'lancer-correction'
+  | 'deployer-prod'
+  | 'renvoyer-en-dev'
+  | 'relancer'
+  | 'retirer-preprod'
+  | 'remettre-preprod';
 
 export class ErreurApi extends Error {}
 
@@ -80,4 +105,7 @@ export const api = {
   ordonner: (id: number, cible: number, position: Position) =>
     requete<Ticket[]>(`/api/tickets/${id}/rang`, { method: 'PATCH', body: json({ cible, position }) }),
   enregistrerBrouillonQa: (id: number, note: string) => requete<Ticket>(`/api/tickets/${id}/brouillon-qa`, { method: 'PUT', body: json({ note }) }),
+  preprod: (projetId: number) => requete<EtatPreprod>(`/api/projets/${projetId}/preprod`),
+  livrer: (projetId: number) => requete<EtatPreprod>(`/api/projets/${projetId}/livrer`, { method: 'POST', body: json({ confirmation: true }) }),
+  relancerLivraison: (livraisonId: number) => requete<EtatPreprod>(`/api/livraisons/${livraisonId}/relancer`, { method: 'POST', body: json({}) }),
 };

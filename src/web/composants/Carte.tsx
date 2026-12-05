@@ -2,6 +2,7 @@ import type { DragEvent } from 'react';
 import type { ControlesDev, EtapesDeploiement, EtatControle, Ticket } from '../../domaine/types';
 import { actionsDisponibles } from '../../domaine/machine-etats';
 import { compterResultats, type CompteRecette } from '../../domaine/recette';
+import { recetteSurAncienneVersion } from '../../domaine/livraison';
 import { LIBELLES_PRIORITE, type Position } from '../../domaine/tri';
 import { formaterHeure, formaterJour, pluriel } from '../format';
 import { IconeAlerte, IconeCercle, IconeCoche, IconeCroix, IconePersonne, IconeRotation } from './Icones';
@@ -23,6 +24,10 @@ interface Props {
   /** Ouvre la confirmation du renvoi en dev, après une recette en échec. */
   demanderRenvoi: () => void;
   relancer: () => void;
+  /** Projet à livraisons groupées : ouvre le panneau Préprod du projet. */
+  voirLivraison: () => void;
+  retirerPreprod: () => void;
+  remettrePreprod: () => void;
   glissee: boolean;
   commencerGlisser: () => void;
   finirGlisser: () => void;
@@ -265,7 +270,7 @@ function Corps(props: Props) {
             </p>
             <p className="statut en-cours">
               <IconeRotation />
-              Déploiement en préprod
+              {ticket.livraisonsGroupees ? 'Rejoint la préprod du projet' : 'Déploiement en préprod'}
             </p>
             <p className="texte-petit">{pluriel(ticket.scenarios.length, 'scénario')} prêts pour vos tests.</p>
           </>
@@ -282,6 +287,7 @@ function Corps(props: Props) {
     case 'test': {
       const compte = compterResultats(ticket.scenarios);
       const total = ticket.scenarios.length;
+      if (ticket.livraisonsGroupees) return <EnTestGroupe {...props} />;
       return (
         <>
           <p className="statut valide">
@@ -313,6 +319,62 @@ function Corps(props: Props) {
     default:
       return null;
   }
+}
+
+/** Ticket En test d'un projet qui livre par paquet : sa place dans la préprod du projet. */
+function EnTestGroupe(props: Props) {
+  const { ticket, occupe } = props;
+  const compte = compterResultats(ticket.scenarios);
+  const actions = actionsDisponibles(ticket);
+  const recetteAncienne = recetteSurAncienneVersion(ticket);
+  return (
+    <>
+      {ticket.etatPreprod === 'hors' ? (
+        <p className="statut origine">Hors préprod</p>
+      ) : ticket.etatPreprod === 'attente' ? (
+        <p className="statut en-cours">
+          <IconeRotation />
+          Préprod en cours de reconstruction
+        </p>
+      ) : (
+        <p className="statut valide">
+          <IconeCoche />
+          Dans la préprod{ticket.versionPreprod ? ` (${ticket.versionPreprod})` : ''}
+        </p>
+      )}
+      {recetteAncienne && (
+        <p className="statut attention">
+          <IconeAlerte />
+          <span>Préprod modifiée depuis votre recette</span>
+        </p>
+      )}
+      <div className="progression">
+        <span className="normal">{resumeRecette(compte)}</span>
+        <Recette total={ticket.scenarios.length} reussis={compte.reussis} echoues={compte.echoues} />
+      </div>
+      <button type="button" className="bouton bouton-contour" onClick={() => props.ouvrir('scenarios')}>
+        Ouvrir les scénarios
+      </button>
+      {actions.includes('RENVOYER_EN_DEV') && (
+        <button type="button" className="bouton bouton-contour" disabled={occupe} onClick={props.demanderRenvoi}>
+          Renvoyer en dev
+        </button>
+      )}
+      {actions.includes('RETIRER_PREPROD') && (
+        <button type="button" className="bouton bouton-contour" disabled={occupe} onClick={props.retirerPreprod}>
+          Retirer de la préprod
+        </button>
+      )}
+      {actions.includes('REMETTRE_PREPROD') && (
+        <button type="button" className="bouton bouton-contour" disabled={occupe} onClick={props.remettrePreprod}>
+          Remettre en préprod
+        </button>
+      )}
+      <button type="button" className="bouton bouton-ambre" onClick={props.voirLivraison}>
+        Voir la livraison
+      </button>
+    </>
+  );
 }
 
 /** Bug du backlog : son origine, sa description et la correction directe, sans conception. */
@@ -368,9 +430,15 @@ function CarteBloquee(props: Props) {
           {blocage.repriseEstimee ? `Reprise estimée vers ${formaterHeure(blocage.repriseEstimee)}.` : 'Heure de reprise inconnue.'} Relancez quand le quota est rétabli.
         </p>
       )}
-      <button type="button" className="bouton bouton-ambre" disabled={props.occupe} onClick={props.relancer}>
-        Relancer
-      </button>
+      {ticket.livraisonsGroupees && ticket.colonne === 'deploiement' ? (
+        <button type="button" className="bouton bouton-ambre" onClick={props.voirLivraison}>
+          Voir la livraison
+        </button>
+      ) : (
+        <button type="button" className="bouton bouton-ambre" disabled={props.occupe} onClick={props.relancer}>
+          Relancer
+        </button>
+      )}
       <button type="button" className="bouton bouton-contour" onClick={() => props.ouvrir('journal')}>
         Ouvrir le journal
       </button>
@@ -481,7 +549,7 @@ const LIBELLES_ETAPES: Record<keyof EtapesDeploiement, string> = {
   verification: 'Vérification du site',
 };
 
-function Etapes({ etapes }: { etapes: EtapesDeploiement }) {
+export function Etapes({ etapes }: { etapes: EtapesDeploiement }) {
   return (
     <ul className="controles" aria-label="Étapes du déploiement">
       {(Object.keys(LIBELLES_ETAPES) as (keyof EtapesDeploiement)[]).map((cle) => (

@@ -5,7 +5,11 @@ import { api, type Projet, type Quota } from './api';
 type MessageFlux =
   | { type: 'ticket'; ticket: Ticket }
   | { type: 'ticket_supprime'; id: number }
-  | { type: 'quota'; quota: Quota };
+  | { type: 'quota'; quota: Quota }
+  | { type: 'preprod'; projetId: number };
+
+/** Diffusé quand la préprod d'un projet change : le panneau Préprod ouvert se recharge. */
+export const EVENEMENT_PREPROD = 'spec-to-prod:preprod';
 
 export interface EtatTableau {
   tickets: Ticket[];
@@ -63,6 +67,7 @@ export function useTableau(): EtatTableau {
       const message = JSON.parse(e.data) as MessageFlux;
       if (message.type === 'ticket') remplacer(message.ticket);
       else if (message.type === 'ticket_supprime') retirer(message.id);
+      else if (message.type === 'preprod') window.dispatchEvent(new CustomEvent(EVENEMENT_PREPROD, { detail: message.projetId }));
       else setQuota(message.quota);
     };
     return () => flux.close();
