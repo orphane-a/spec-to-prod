@@ -73,10 +73,10 @@ Pour chacune :
 ## 4. Brancher GitHub
 
 **Le jeton du kanban.** Sur GitHub, dans Settings, Developer settings, Fine-grained tokens, crée un jeton :
-- Dépôts : seulement `orphane-a/optivie` et `orphane-a/elections2027`.
+- Dépôts : seulement les dépôts des projets : `orphane-a/optivie`, `orphane-a/elections2027`, `orphane-a/auspex` et `orphane-a/briauthe`.
 - Droits : Actions en lecture et écriture, Contents en lecture seule, rien d'autre.
 
-Colle le dans Coolify sous `GITHUB_JETON`. Il sert à lancer les pipelines et à lire les maquettes pour les afficher dans la fiche du ticket.
+Colle le dans Coolify sous `GITHUB_JETON`. Il sert à lancer les pipelines, à lire les maquettes pour les afficher dans la fiche du ticket et, pour les projets en livraisons groupées, à vérifier que la branche principale n'a pas bougé avant une mise en prod.
 
 **Dans chaque dépôt de projet**, dans Settings, Secrets and variables, Actions :
 - Secret `SPEC_TO_PROD_SECRET` : la valeur de `WEBHOOK_SECRET`.
@@ -108,6 +108,31 @@ Colle le dans Coolify sous `GITHUB_JETON`. Il sert à lancer les pipelines et à
 4. Le ticket passe en test quand la préprod affiche la bonne version. Fais tes tests en notant chaque scénario réussi ou échoué. Si la recette échoue, clique sur Renvoyer en dev : Claude reprend avec ta note. Sinon, clique sur Déployer en prod et confirme.
 5. Le ticket passe en Done quand la prod affiche la nouvelle version.
 
+## 6. Passer un projet en livraisons groupées
+
+Un projet basculé accepte plusieurs tickets en préprod en même temps et les livre en prod ensemble, depuis le panneau Préprod. Les autres projets ne changent pas. Le plan complet est dans `plans/lot1-tache-c-livraisons.md`.
+
+1. **Sauvegarde la base du tableau** :
+
+   ```bash
+   ssh ovh
+   C=$(sudo docker ps --format '{{.Names}}' | grep '^kanban-mj85uhlekgz0wlckeah0has1' | head -1)
+   sudo docker exec "$C" node -e "new (require('node:sqlite').DatabaseSync)('/app/donnees/spec-to-prod.db').exec(\"VACUUM INTO '/app/donnees/sauvegarde-$(date +%Y%m%d-%H%M).db'\")"
+   ```
+
+   Pour restaurer : arrête l'application dans Coolify, remplace `spec-to-prod.db` par la sauvegarde, supprime les fichiers `-wal` et `-shm`, redémarre.
+2. **Fusionne la pull request du pipeline du projet** (« Pipeline Spec to prod : livraisons groupées »). Le mode par ticket reste identique, la fusion ne change rien tant que le projet n'est pas basculé.
+3. **Vérifie qu'aucun ticket du projet n'est En test ni en Déploiement en prod**, ni En dev avec « Déploiement en préprod ».
+4. **Active le réglage**, toujours dans la session `ssh ovh` :
+
+   ```bash
+   sudo docker exec "$C" node -e "new (require('node:sqlite').DatabaseSync)('/app/donnees/spec-to-prod.db').prepare('UPDATE projets SET livraisons_groupees = 1 WHERE nom = ?').run(process.argv[1])" 'Briauthé'
+   ```
+
+   Recharge le tableau : le bouton « Préprod » apparaît dans l'en tête.
+
+**Retour arrière** : attends qu'aucune livraison du projet ne soit en cours de mise en prod, livre ou retire les tickets en préprod, puis relance la même commande avec `livraisons_groupees = 0`. Rien à annuler sur GitHub : le pipeline revient seul au mode par ticket, et la branche `livraison/preprod` peut rester.
+
 ## Ce qui peut bloquer un ticket
 
 | Motif affiché | Cause | Que faire |
@@ -116,6 +141,9 @@ Colle le dans Coolify sous `GITHUB_JETON`. Il sert à lancer les pipelines et à
 | La session ne donne plus de nouvelles | Aucun signalement depuis `RUN_SILENCE_MAX_MIN` minutes : quota épuisé en cours de route, session ou pipeline arrêté | Ouvrir le lien du journal, puis Relancer |
 | Préprod occupée par le ticket X | Un autre ticket du même projet est en test ou en cours de mise en prod | Attendre que l'autre ticket soit en Done, puis Relancer |
 | La branche du ticket est en conflit avec la branche principale | Un autre ticket est parti en prod pendant le dev et touche les mêmes fichiers | Relancer : Claude refait le dev pour résoudre le conflit, puis la préprod repart |
+| Écarté de la préprod : Conflit avec #12 (fichiers : …) | Projet en livraisons groupées : la branche touche les mêmes fichiers qu'un ticket assemblé avant elle | Livrer d'abord l'autre ticket, puis Relancer : Claude remet la branche à jour |
+| Livraison N : … | Projet en livraisons groupées : la mise en prod du paquet a échoué | Ouvrir le panneau Préprod, lire le lien du run GitHub, corriger, puis Relancer la livraison |
+| La branche principale a bougé depuis l'assemblage | Un commit est arrivé sur la branche principale hors du kanban | La préprod se reconstruit seule : vérifier la nouvelle version, puis Livrer en prod de nouveau |
 | Le pipeline preprod (ou prod) a échoué | Erreur dans GitHub Actions : SSH, build, ou version jamais apparue | Ouvrir le lien du run GitHub, corriger, puis Relancer |
 | Pipeline introuvable | `spec-to-prod.yml` absent de la branche principale du projet | Fusionner la pull request du pipeline |
 | Le jeton GitHub (ou de la tâche cloud) est refusé | Jeton expiré ou mal copié | En générer un nouveau et le mettre à jour dans Coolify |

@@ -292,6 +292,32 @@ Chaque question porte un choix par défaut, retenu pour avancer tant que la rép
   7. La migration 010 donne aux tickets existants aucune priorité et un rang qui reprend l'ordre affiché jusqu'ici (dernière modification en haut).
   8. Couleurs de la priorité : rouge pour haute, ambre pour moyenne, blanc bordé pour basse, toujours avec le texte « Priorité haute », « Priorité moyenne » ou « Priorité basse ».
 
+- 📦 Préprod partagée et livraisons groupées (5 décembre 2026, lot 1, tâche C, plan dans plans/lot1-tache-c-livraisons.md). Valeurs par défaut retenues :
+  1. Bascule projet par projet, par le réglage livraisons_groupees du projet, désactivé partout après la migration 011. Un projet non basculé garde le fonctionnement d'avant : un ticket à la fois en préprod, Déployer en prod sur la carte. Retour arrière : remettre le réglage à zéro quand aucune livraison n'est en cours.
+  2. Un assemblage à la fois par projet. Une demande reçue pendant un assemblage ou une mise en prod est notée une seule fois et rejouée à la fin. Une préprod vide sans version en ligne ne lance rien.
+  3. Ordre d'assemblage : date d'arrivée du ticket dans la préprod. Un ticket remis en préprod passe en dernier.
+  4. Un conflit pendant l'assemblage écarte la branche, pas les autres. Le motif nomme le ticket en cause (les tickets déjà assemblés qui touchent les mêmes fichiers) ou la branche principale, et liste les fichiers. Un ticket qui attendait sa première préprod reste En dev, Bloqué avec la cause conflit ; un ticket déjà En test passe hors préprod avec le motif au journal. Relancer relance le dev, qui remet la branche à jour.
+  5. Une branche au nom refusé (espace, « .. », branche principale…) est écartée par le kanban avant l'assemblage, pour ne pas faire échouer celui des autres. Les noms acceptés couvrent claude/12-titre et feature/OPT-012.
+  6. Un assemblage en échec (tests rouges, préprod injoignable) ne change pas la version en ligne. Les tickets qui l'attendaient sont bloqués (En dev) ou sortis de la préprod (En test).
+  7. Les résultats de recette sont gardés quand la préprod change. La carte affiche « Préprod modifiée depuis votre recette » dès qu'un résultat a été noté sur une version antérieure, et la confirmation de livraison le rappelle.
+  8. Conditions de Livrer en prod : au moins un ticket inclus, aucun assemblage en cours ni demandé, aucune mise en prod en cours, aucun scénario échoué, aucun ticket inclus bloqué. Les scénarios à tester et les recettes sur une version antérieure avertissent sans interdire.
+  9. Numéro de livraison attribué au clic sur Livrer en prod, par projet, à partir de 1. Notes de version : « Fonctionnalités » puis « Bugs corrigés », une ligne « #id titre » par ticket, dans l'ordre d'assemblage. Titre, nature et branche sont recopiés dans la livraison : l'historique reste lisible si un ticket est supprimé.
+  10. Au clic sur Livrer en prod, le kanban lit le dernier commit de la branche principale (droit Contents en lecture du jeton GitHub). S'il a bougé depuis l'assemblage, la livraison est refusée et la préprod est reconstruite. Si la lecture échoue, le kanban continue et le pipeline refait le contrôle avant de toucher à la branche principale.
+  11. La mise en prod avance la branche principale jusqu'au commit testé (avance rapide, sans nouvelle fusion) et pose le tag livraison-numéro. Une relance après une fusion déjà faite ne refusionne rien.
+  12. Échec de mise en prod : tous les tickets restent en Déploiement en prod, Bloqués avec « Livraison N : motif ». La carte bloquée propose Voir la livraison ; le seul Relancer est celui du panneau Préprod.
+  13. Le glisser déposer vers Déploiement en prod est refusé avec « Ce projet livre en prod par paquet : ouvrez le panneau Préprod et utilisez Livrer en prod. ».
+  14. Un bouton « Préprod » par projet basculé dans l'en tête (celui du projet filtré, ou un par projet sans filtre), et « Voir la livraison » sur les cartes En test et sur les cartes bloquées en déploiement.
+  15. La migration 011 reconstruit aussi la table des tickets : la cause de blocage conflit, produite depuis le 22 novembre par un conflit en préprod, était refusée par la base. Les numéros de tickets supprimés ne sont pas réattribués.
+
+- ⚖️ Écarts avec la spec du lot 1, tâche C :
+  1. C1 demande de supprimer occupantPreprod. Il est gardé pour les projets non basculés, ignoré pour les projets basculés, et disparaîtra quand les quatre projets auront basculé.
+  2. Auspex n'affiche pas son commit en ligne : son pipeline vérifie que la préprod répond, sans contrôler la version. Un ticket peut donc passer En test un peu avant que la préprod Auspex ne le contienne. À corriger en ajoutant le commit à une route de santé d'Auspex.
+  3. Optivie : le pipeline n'existe que dans la pull request 21 ; la version à deux modes est une pull request posée sur celle ci (orphane-a/optivie#22).
+
+- ❓ Questions ouvertes de la tâche C :
+  1. Si la branche principale bouge entre le clic sur Livrer en prod et le pipeline (quelques secondes), le pipeline refuse la fusion et tous les tickets passent Bloqués. La reprise demande aujourd'hui de reconstruire la préprod (retirer puis remettre un ticket) puis de livrer de nouveau. Faut il un bouton « Reconstruire la préprod » dans le panneau ?
+  2. Les pipelines ne relancent pas les tests au moment de la prod : le commit livré est celui déjà testé en préprod. À confirmer.
+
 **Décisions prises pour la connexion à Claude** 🔌
 
 - 🎨 Étape design : elle fait partie de En conception. La spec prête lance seule le design, mais il est facultatif : Lancer le dev exige seulement la spec. Un ticket avec une spec mais sans design propose Lancer le design et Lancer le dev.
@@ -307,7 +333,7 @@ Chaque question porte un choix par défaut, retenu pour avancer tant que la rép
 **Décisions prises pour la préprod et la prod** 🚀
 
 - 🧪 Fin du dev : le ticket reste En dev et la préprod est déployée seule. Il passe En test seulement quand le pipeline confirme que la préprod affiche la bonne version, comme l'exige P0.4.
-- 🔒 Une seule préprod par projet : un deuxième ticket du même projet est bloqué avec « Préprod occupée par le ticket X » tant que le premier est en test ou en déploiement, c'est à dire jusqu'à ce que sa fusion soit dans la branche principale. La relance, manuelle, ne refait que la préprod. 22 novembre 2026 : la préprod était libérée dès le clic sur Déployer en prod, le ticket suivant était testé sans la fusion du précédent et sa mise en prod échouait sur un conflit.
+- 🔒 Une seule préprod par projet (projets non basculés en livraisons groupées, voir la tâche C du lot 1) : un deuxième ticket du même projet est bloqué avec « Préprod occupée par le ticket X » tant que le premier est en test ou en déploiement, c'est à dire jusqu'à ce que sa fusion soit dans la branche principale. La relance, manuelle, ne refait que la préprod. 22 novembre 2026 : la préprod était libérée dès le clic sur Déployer en prod, le ticket suivant était testé sans la fusion du précédent et sa mise en prod échouait sur un conflit.
 - 🔀 Conflits avec la branche principale, 22 novembre 2026 : la tâche dev remet la branche du ticket à jour avec la branche principale au début et à la fin du dev, et résout les conflits. Le pipeline de préprod refait cette fusion et publie le résultat fusionné, pour que la préprod teste exactement ce qui partira en prod. S'il y a conflit, le ticket est bloqué En dev avec la cause conflit, et Relancer relance le dev (et non la seule préprod) pour résoudre le conflit. Un conflit au moment de la prod reste un échec ordinaire : le ticket ne revient jamais en arrière.
 - ⚙️ Pipeline : chaque projet porte .github/workflows/spec-to-prod.yml, lancé par le kanban (workflow_dispatch) avec un jeton GitHub à droits fins limité au droit Actions. Le pipeline déploie avec ses propres secrets et prévient le kanban avec taches-cloud/pipeline.mjs.
 - 🌿 Fusion avant la mise en prod : le pipeline fusionne la branche du ticket dans la branche principale, puis déploie et vérifie la version.
