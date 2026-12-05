@@ -539,11 +539,11 @@ async function basculerProjet(nom: string) {
   base.close();
 }
 
-async function signalerBug(page: Page, titre: string, projet: string) {
+async function signalerBug(page: Page, titre: string, projet: string, description = `${titre} : la page reste blanche.`) {
   await page.getByRole('button', { name: 'Signaler un bug' }).click();
   const fenetre = page.getByRole('dialog', { name: 'Signaler un bug' });
   await fenetre.getByLabel('Titre').fill(titre);
-  await fenetre.getByLabel('Description').fill(`${titre} : la page reste blanche.`);
+  await fenetre.getByLabel('Description').fill(description);
   await fenetre.getByLabel('Projet').selectOption({ label: projet });
   await fenetre.getByRole('button', { name: 'Ajouter aux bugs' }).click();
   await expect(fenetre).toBeHidden();
@@ -587,4 +587,35 @@ test('livraison groupée : deux tickets ensemble en préprod, une livraison conf
   for (const titre of titres) {
     await expect(colonneBugs(page, 'Done').getByRole('article', { name: titre }).getByText(/corrigé le/)).toBeVisible();
   }
+});
+
+test('livraison groupée : la branche principale bouge, Relancer reconstruit la préprod puis livre après un nouveau clic', async ({ page }) => {
+  const projet = 'Interface JDR';
+  await basculerProjet(projet);
+  await page.goto('/');
+  await page.getByRole('group', { name: 'Filtrer par projet' }).getByRole('button', { name: projet }).click();
+
+  const titre = 'Le tableau des résultats se vide';
+  await signalerBug(page, titre, projet, 'Le tableau se vide après un tri. #simu:branche-bouge');
+  const carte = colonneBugs(page, 'En test').getByRole('article', { name: titre });
+  await expect(carte.getByText(/Dans la préprod \(\w{7}\)/)).toBeVisible({ timeout: 20_000 });
+
+  await carte.getByRole('button', { name: 'Voir la livraison' }).click();
+  const panneau = page.getByRole('dialog', { name: `Préprod de ${projet}` });
+  await panneau.getByRole('button', { name: 'Livrer en prod' }).click();
+  await page.getByRole('dialog', { name: 'Livrer en prod ?' }).getByRole('button', { name: 'Oui, livrer en prod' }).click();
+
+  // Le pipeline refuse : la branche principale a bougé.
+  await expect(panneau.getByText(/a bougé depuis l.assemblage/)).toBeVisible({ timeout: 20_000 });
+  await expect(panneau.getByText(/Relancer reconstruit d.abord la préprod/)).toBeVisible();
+  await panneau.getByRole('button', { name: 'Relancer la livraison' }).click();
+
+  // La préprod est reconstruite, puis attend un nouveau clic confirmé.
+  await expect(panneau.getByRole('heading', { name: 'Livraison 1 : préprod reconstruite' })).toBeVisible({ timeout: 20_000 });
+  await panneau.getByRole('button', { name: 'Livrer la nouvelle version' }).click();
+  await panneau.getByRole('button', { name: 'Oui, livrer en prod' }).click();
+
+  await expect(panneau.getByText(/Livraison 1, .* en ligne en prod/)).toBeVisible({ timeout: 20_000 });
+  await panneau.getByRole('button', { name: 'Fermer' }).click();
+  await expect(colonneBugs(page, 'Done').getByRole('article', { name: titre })).toBeVisible();
 });

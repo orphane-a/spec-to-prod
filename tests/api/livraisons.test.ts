@@ -212,6 +212,58 @@ describe('livrer en prod', () => {
     expect((await livrer({ confirmation: true })).statusCode).toBe(200);
   });
 
+  it('si la branche principale bouge pendant la mise en prod, Relancer reconstruit la préprod puis attend un nouveau clic', async () => {
+    const { a, b, version } = await deuxEnTest();
+    await livrer({ confirmation: true });
+    const prod = app.deploiement.derniereLivraison();
+    app.deploiement.principale = 'fedcba9';
+    await app.livraisons.recevoir(prod.run.id, { type: 'ECHEC', motif: 'Le pipeline prod a échoué. La branche main a bougé depuis l’assemblage (elle est sur fedcba9) : rien n’est fusionné.' });
+
+    // Relancer ne va pas en prod : il reconstruit la préprod avec les seuls tickets livrés.
+    const r = await app.serveur.inject({ method: 'POST', url: `/api/livraisons/${prod.livraison.id}/relancer` });
+    expect(r.statusCode).toBe(200);
+    const reconstruction = app.deploiement.derniereLivraison();
+    expect(reconstruction.run.type).toBe('preprod');
+    expect(reconstruction.livraison).toMatchObject({ id: prod.livraison.id, numero: 1, statut: 'assemblage' });
+    for (const id of [a, b]) expect(lire(id)).toMatchObject({ colonne: 'deploiement', blocage: { cause: 'echec' } });
+    expect(r.json().enCours).toMatchObject({ statut: 'assemblage' });
+
+    await app.livraisons.recevoir(reconstruction.run.id, {
+      type: 'PREPROD_ASSEMBLEE',
+      urlPreprod: 'https://preprod.optivie.orphane.fr',
+      version: 'beef0001ff',
+      base: 'fedcba9',
+      inclus: [a, b],
+      ecartes: [],
+    });
+    const apres = (await etat()).enCours;
+    expect(apres).toMatchObject({ statut: 'echec_prod', version: 'beef0001ff', base: 'fedcba9' });
+    expect(apres.motifEchec).toContain('Préprod reconstruite');
+    for (const id of [a, b]) expect(lire(id)).toMatchObject({ colonne: 'deploiement', blocage: { cause: 'echec' } });
+    expect(app.depots.tickets.journal(a).map((e) => e.detail).join('\n')).toContain('beef000');
+
+    // Le nouveau clic envoie en prod la version reconstruite.
+    const deuxieme = await app.serveur.inject({ method: 'POST', url: `/api/livraisons/${prod.livraison.id}/relancer` });
+    expect(deuxieme.statusCode).toBe(200);
+    const enProd = app.deploiement.derniereLivraison();
+    expect(enProd.run.type).toBe('deploiement');
+    expect(enProd.livraison).toMatchObject({ statut: 'prod', version: 'beef0001ff' });
+    for (const id of [a, b]) expect(lire(id)).toMatchObject({ blocage: null, runEnCours: 'deploiement' });
+    await app.livraisons.recevoir(enProd.run.id, { type: 'DEPLOIEMENT_TERMINE', version: 'beef000' });
+    for (const id of [a, b]) expect(lire(id)).toMatchObject({ colonne: 'done', versionDeployee: 'beef000' });
+    expect(version).not.toBe('beef0001ff');
+  });
+
+  it('Relancer reconstruit aussi quand le kanban voit la branche principale bouger, même sans le motif', async () => {
+    await deuxEnTest();
+    await livrer({ confirmation: true });
+    const prod = app.deploiement.derniereLivraison();
+    app.deploiement.principale = 'fedcba9';
+    await app.livraisons.recevoir(prod.run.id, { type: 'ECHEC', motif: 'Le pipeline prod a échoué. Détail : https://github.com/x/y/actions/runs/1' });
+    await app.serveur.inject({ method: 'POST', url: `/api/livraisons/${prod.livraison.id}/relancer` });
+    expect(app.deploiement.derniereLivraison().run.type).toBe('preprod');
+  });
+
   it('pendant une mise en prod, un nouvel assemblage attend sa fin', async () => {
     await deuxEnTest();
     await livrer({ confirmation: true });

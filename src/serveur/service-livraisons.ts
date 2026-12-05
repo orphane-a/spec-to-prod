@@ -1,17 +1,5 @@
 import { z } from 'zod';
-import {
-  avertissements,
-  brancheValide,
-  membresPreprod,
-  memeVersion,
-  notesDeVersion,
-  prochainNumero,
-  raisonsDeRefus,
-  transitionLivraison,
-  type EvenementLivraison,
-  type EvenementPipelineLivraison,
-  type Livraison,
-} from '../domaine/livraison';
+import { avertissements, brancheValide, membresPreprod, memeVersion, notesDeVersion, prochainNumero, raisonsDeRefus, transitionLivraison, type EvenementLivraison, type EvenementPipelineLivraison, type Livraison, brancheABouge, ticketsAAssembler } from '../domaine/livraison';
 import type { Evenement, Ticket } from '../domaine/types';
 import type { Depots, Projet } from './base/depots';
 import type { Diffuseur } from './diffuseur';
@@ -133,6 +121,12 @@ export class ServiceLivraisons implements CrochetLivraisons {
         await this.pourChaqueTicketLivre(livraison, { type: 'DEPLOIEMENT_TERMINE', version: (livraison.version ?? '').slice(0, 7) });
         break;
       case 'echec_prod':
+        if (avant.statut === 'assemblage') {
+          // Reconstruction d'une livraison refusée : ses tickets sont déjà bloqués en Déploiement en prod.
+          this.depots.runs.clore(run.id, evenement.type === 'ECHEC' ? 'echoue' : 'termine', this.horloge());
+          this.journaliserLivres(livraison, `Livraison ${livraison.numero} : ${livraison.motifEchec}`);
+          break;
+        }
         this.depots.runs.clore(run.id, 'echoue', this.horloge());
         await this.pourChaqueTicketLivre(livraison, { type: 'ECHEC', motif: `Livraison ${livraison.numero} : ${livraison.motifEchec}` });
         break;
@@ -191,10 +185,15 @@ export class ServiceLivraisons implements CrochetLivraisons {
     return this.etat(projetId);
   }
 
-  /** Après un échec de mise en prod : une seule relance pour toute la livraison. */
+  /**
+   * Après un échec de mise en prod : une seule relance pour toute la livraison.
+   * Si la branche principale a bougé depuis l'assemblage, la relance reconstruit d'abord la préprod
+   * avec les tickets livrés ; la nouvelle version attend un nouveau Relancer avant la prod.
+   */
   async relancer(livraisonId: number): Promise<EtatPreprod> {
     const avant = this.depots.livraisons.lire(livraisonId);
     if (!avant) throw introuvable('Livraison');
+    if (avant.statut === 'echec_prod' && (await this.principaleABouge(avant))) return this.reconstruire(avant);
     const resultat = transitionLivraison(avant, { type: 'RELANCER' }, this.horloge());
     if (!resultat.ok) throw new ErreurMetier(409, 'CONDITION_NON_REMPLIE', 'Seule une livraison en échec de mise en prod se relance.');
     const livraison = this.depots.livraisons.sauver(resultat.livraison);
@@ -206,6 +205,35 @@ export class ServiceLivraisons implements CrochetLivraisons {
     }
     await this.lancer(livraison, this.projet(livraison.projetId), 'deploiement');
     return this.etat(livraison.projetId);
+  }
+
+  /** Le motif du pipeline le dit, ou le kanban le constate : la branche principale n'est plus sur la base ni sur la version. */
+  private async principaleABouge(livraison: Livraison): Promise<boolean> {
+    if (brancheABouge(livraison.motifEchec)) return true;
+    try {
+      const principale = await this.executeur.lireBranchePrincipale(this.projet(livraison.projetId));
+      return !memeVersion(principale, livraison.base) && !memeVersion(principale, livraison.version);
+    } catch {
+      // Lecture impossible : la relance part en prod, et le pipeline refera le contrôle avant de fusionner.
+      return false;
+    }
+  }
+
+  /** Reconstruit la préprod d'une livraison refusée. Les tickets restent en Déploiement en prod, bloqués. */
+  private async reconstruire(avant: Livraison): Promise<EtatPreprod> {
+    const resultat = transitionLivraison(avant, { type: 'REASSEMBLER' }, this.horloge());
+    if (!resultat.ok) throw new ErreurMetier(409, 'CONDITION_NON_REMPLIE', resultat.message);
+    const livraison = this.depots.livraisons.sauver(resultat.livraison);
+    this.journaliserLivres(livraison, `Livraison ${livraison.numero} : la branche principale a bougé, la préprod est reconstruite avec les tickets livrés.`);
+    this.publier(livraison.projetId);
+    await this.lancer(livraison, this.projet(livraison.projetId), 'preprod');
+    return this.etat(livraison.projetId);
+  }
+
+  private journaliserLivres(livraison: Livraison, detail: string): void {
+    for (const t of ticketsAAssembler(livraison)) {
+      if (this.depots.tickets.lire(t.ticketId)) this.depots.tickets.journaliser(t.ticketId, [{ type: 'deploiement', detail }], this.horloge());
+    }
   }
 
   etat(projetId: number): EtatPreprod {

@@ -66,7 +66,9 @@ export type EvenementLivraison =
   | { type: 'ETAPE_DEPLOIEMENT'; etapes: EtapesDeploiement }
   | { type: 'DEPLOIEMENT_TERMINE'; version: string }
   | { type: 'ECHEC'; motif: string }
-  | { type: 'RELANCER' };
+  | { type: 'RELANCER' }
+  /** Relance d'une livraison refusée parce que la branche principale a bougé : la préprod est reconstruite d'abord. */
+  | { type: 'REASSEMBLER' };
 
 export type ResultatLivraison = { ok: true; livraison: Livraison } | { ok: false; message: string };
 
@@ -78,7 +80,24 @@ const ACCEPTE: Record<EvenementLivraison['type'], readonly StatutLivraison[]> = 
   DEPLOIEMENT_TERMINE: ['prod'],
   ECHEC: ['assemblage', 'prod'],
   RELANCER: ['echec_prod'],
+  REASSEMBLER: ['echec_prod'],
 };
+
+/** Début du motif d'une livraison dont la préprod vient d'être reconstruite et attend un nouveau clic. */
+export const MOTIF_PREPROD_RECONSTRUITE = 'Préprod reconstruite sur la nouvelle branche principale.';
+
+/** Le pipeline a refusé la mise en prod parce que la branche principale a bougé depuis l'assemblage. */
+export function brancheABouge(motif: string | null): boolean {
+  return /a bougé depuis l.assemblage/i.test(motif ?? '');
+}
+
+/**
+ * Tickets envoyés au pipeline d'assemblage. Une livraison numérotée (reconstruite après un refus de mise en prod)
+ * ne réassemble que les tickets qu'elle livre ; sinon, tous les tickets demandés.
+ */
+export function ticketsAAssembler(livraison: Livraison): TicketDeLivraison[] {
+  return livraison.numero === null ? livraison.tickets : livraison.tickets.filter((t) => t.inclus);
+}
 
 /** Deux versions désignent le même commit : une version courte (7 caractères) reconnaît le commit complet. */
 export function memeVersion(a: string | null, b: string | null): boolean {
@@ -102,12 +121,13 @@ export function transitionLivraison(livraison: Livraison, evenement: EvenementLi
     case 'PREPROD_ASSEMBLEE': {
       if (!/^https?:\/\/\S+$/i.test(evenement.urlPreprod.trim())) return echec('La préprod doit être un lien web.');
       if (!evenement.version.trim() || !evenement.base.trim()) return echec('La version assemblée et la base sont obligatoires.');
-      const attendus = new Set(livraison.tickets.map((t) => t.ticketId));
+      const attendus = new Set(ticketsAAssembler(livraison).map((t) => t.ticketId));
       const ecartes = new Map(evenement.ecartes.map((e) => [e.ticket, e]));
       const recus = [...evenement.inclus, ...ecartes.keys()];
       if (recus.length !== attendus.size || new Set(recus).size !== recus.length || recus.some((id) => !attendus.has(id))) {
         return echec('Le pipeline doit rendre compte de chaque ticket demandé, une seule fois : inclus ou écarté.');
       }
+      if (livraison.numero !== null) return preprodReconstruite(l, evenement, ecartes);
       return {
         ok: true,
         livraison: {
@@ -139,11 +159,52 @@ export function transitionLivraison(livraison: Livraison, evenement: EvenementLi
     case 'ECHEC':
       return {
         ok: true,
-        livraison: { ...l, statut: livraison.statut === 'assemblage' ? 'echec_assemblage' : 'echec_prod', motifEchec: evenement.motif.trim() || 'Étape en échec.' },
+        livraison: {
+          ...l,
+          // Une livraison numérotée qui se reconstruit reste une mise en prod en échec : ses tickets sont déjà en Déploiement.
+          statut: livraison.statut === 'assemblage' && livraison.numero === null ? 'echec_assemblage' : 'echec_prod',
+          motifEchec:
+            livraison.statut === 'assemblage' && livraison.numero !== null
+              ? `La préprod n’a pas pu être reconstruite : ${evenement.motif.trim() || 'étape en échec.'}`
+              : evenement.motif.trim() || 'Étape en échec.',
+        },
       };
     case 'RELANCER':
       return { ok: true, livraison: { ...l, statut: 'prod', motifEchec: null, etapes: null } };
+    case 'REASSEMBLER':
+      return { ok: true, livraison: { ...l, statut: 'assemblage', motifEchec: null, etapes: null } };
   }
+}
+
+/**
+ * Compte rendu de la reconstruction d'une livraison numérotée. Elle ne part jamais seule en prod :
+ * elle repasse en échec de mise en prod, et le prochain Relancer, le clic d'Anne, livre la nouvelle version.
+ * Si un ticket livré est écarté, l'ancienne version et l'ancienne base restent : un Relancer reconstruira encore.
+ */
+function preprodReconstruite(l: Livraison, e: Extract<EvenementLivraison, { type: 'PREPROD_ASSEMBLEE' }>, ecartes: Map<number, Ecarte>): ResultatLivraison {
+  if (ecartes.size > 0) {
+    const detail = [...ecartes.values()].map((x) => `#${x.ticket} : ${motifEcart(x)}`).join(' ');
+    return {
+      ok: true,
+      livraison: {
+        ...l,
+        statut: 'echec_prod',
+        motifEchec: `La préprod reconstruite écarte un ticket livré. ${detail} Corrigez sa branche, puis relancez la livraison.`,
+      },
+    };
+  }
+  const version = e.version.trim();
+  return {
+    ok: true,
+    livraison: {
+      ...l,
+      statut: 'echec_prod',
+      version,
+      base: e.base.trim(),
+      urlPreprod: e.urlPreprod.trim(),
+      motifEchec: `${MOTIF_PREPROD_RECONSTRUITE} Nouvelle version ${version.slice(0, 7)} : vérifiez la préprod, puis relancez la livraison pour l’envoyer en prod.`,
+    },
+  };
 }
 
 export function motifEcart(e: Ecarte): string {

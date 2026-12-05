@@ -143,6 +143,7 @@ Un projet basculé accepte plusieurs tickets en préprod en même temps et les l
 | La branche du ticket est en conflit avec la branche principale | Un autre ticket est parti en prod pendant le dev et touche les mêmes fichiers | Relancer : Claude refait le dev pour résoudre le conflit, puis la préprod repart |
 | Écarté de la préprod : Conflit avec #12 (fichiers : …) | Projet en livraisons groupées : la branche touche les mêmes fichiers qu'un ticket assemblé avant elle | Livrer d'abord l'autre ticket, puis Relancer : Claude remet la branche à jour |
 | Livraison N : … | Projet en livraisons groupées : la mise en prod du paquet a échoué | Ouvrir le panneau Préprod, lire le lien du run GitHub, corriger, puis Relancer la livraison |
+| Livraison N : … la branche … a bougé depuis l'assemblage | Un commit est arrivé sur la branche principale entre le clic et le pipeline | Relancer la livraison : la préprod est reconstruite avec les tickets livrés. Vérifier la nouvelle version, puis Livrer la nouvelle version |
 | La branche principale a bougé depuis l'assemblage | Un commit est arrivé sur la branche principale hors du kanban | La préprod se reconstruit seule : vérifier la nouvelle version, puis Livrer en prod de nouveau |
 | Le pipeline preprod (ou prod) a échoué | Erreur dans GitHub Actions : SSH, build, ou version jamais apparue | Ouvrir le lien du run GitHub, corriger, puis Relancer |
 | Pipeline introuvable | `spec-to-prod.yml` absent de la branche principale du projet | Fusionner la pull request du pipeline |

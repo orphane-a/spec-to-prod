@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { LIBELLES_STATUT_LIVRAISON, type Livraison } from '../../domaine/livraison';
+import { brancheABouge, LIBELLES_STATUT_LIVRAISON, MOTIF_PREPROD_RECONSTRUITE, type Livraison } from '../../domaine/livraison';
 import { compterResultats } from '../../domaine/recette';
 import type { Ticket } from '../../domaine/types';
 import { api, type EtatPreprod } from '../api';
@@ -199,8 +199,44 @@ export function PanneauPreprod({ projetId, projet, tickets, fermer, ouvrirTicket
 }
 
 function EnCoursDeProd({ etat, envoi, relancer }: { etat: EtatPreprod; envoi: boolean; relancer: (l: Livraison) => void }) {
+  const [confirmer, setConfirmer] = useState(false);
   const l = etat.enCours;
   if (!l || (l.statut !== 'prod' && l.statut !== 'echec_prod')) return null;
+  const reconstruite = l.statut === 'echec_prod' && (l.motifEchec ?? '').startsWith(MOTIF_PREPROD_RECONSTRUITE);
+  if (reconstruite) {
+    return (
+      <section className="section" aria-labelledby="preprod-prod">
+        <h3 id="preprod-prod">Livraison {l.numero} : préprod reconstruite</h3>
+        <p className="texte">
+          La branche principale avait bougé. La préprod contient maintenant la version {version(l)}, avec les mêmes {l.tickets.filter((t) => t.inclus).length} ticket(s)
+          {l.urlPreprod && (
+            <>
+              {' sur '}
+              <a href={l.urlPreprod} target="_blank" rel="noreferrer">
+                {l.urlPreprod.replace(/^https?:\/\//, '')}
+              </a>
+            </>
+          )}
+          . Vérifiez la, puis livrez la en prod.
+        </p>
+        {confirmer ? (
+          <div className="actions">
+            <p className="texte">Livrer la version {version(l)} en prod ?</p>
+            <button type="button" className="bouton bouton-ambre" disabled={envoi} onClick={() => relancer(l)}>
+              Oui, livrer en prod
+            </button>
+            <button type="button" className="bouton bouton-contour" onClick={() => setConfirmer(false)}>
+              Annuler
+            </button>
+          </div>
+        ) : (
+          <button type="button" className="bouton bouton-ambre" disabled={envoi} onClick={() => setConfirmer(true)}>
+            Livrer la nouvelle version
+          </button>
+        )}
+      </section>
+    );
+  }
   return (
     <section className="section" aria-labelledby="preprod-prod">
       <h3 id="preprod-prod">
@@ -216,7 +252,11 @@ function EnCoursDeProd({ etat, envoi, relancer }: { etat: EtatPreprod; envoi: bo
             <IconeAlerte />
             <span>{l.motifEchec}</span>
           </p>
-          <p className="texte-petit">Relancer reprend la mise en prod sans refusionner ce qui l’est déjà. Aucune relance n’est automatique.</p>
+          <p className="texte-petit">
+            {brancheABouge(l.motifEchec)
+              ? 'Relancer reconstruit d’abord la préprod avec la nouvelle branche principale. Rien ne part en prod avant votre nouveau clic.'
+              : 'Relancer reprend la mise en prod sans refusionner ce qui l’est déjà. Aucune relance n’est automatique.'}
+          </p>
           <button type="button" className="bouton bouton-ambre" disabled={envoi} onClick={() => relancer(l)}>
             Relancer la livraison
           </button>

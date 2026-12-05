@@ -1,3 +1,4 @@
+import { ticketsAAssembler } from '../../domaine/livraison';
 import { retourRecette } from '../../domaine/recette';
 import type { ControlesDev, Evenement, ScenarioSaisie, Ticket } from '../../domaine/types';
 import type { EvenementLivraison } from '../../domaine/livraison';
@@ -19,6 +20,7 @@ import { CHEMIN_BUG, SOURCES } from './webhooks';
  *   #simu:echec-deploiement   le déploiement en prod échoue à l'envoi sur le serveur
  *   #simu:bug-trouve          pendant le dev, l'agent de test signale un bug hors du ticket
  *   #simu:conflit             livraisons groupées : la branche est écartée de l'assemblage pour conflit
+ *   #simu:branche-bouge       livraisons groupées : la branche principale bouge juste avant la mise en prod
  *
  * Livraisons groupées : le faux pipeline assemble les tickets demandés, publie une version
  * qui devient la branche principale simulée une fois livrée en prod.
@@ -37,7 +39,7 @@ export interface OptionsSimulation {
 
 type Etape = { apres: number; corps: Evenement | EvenementLivraison; quota?: number };
 
-type MotCle = 'echec-spec' | 'echec-design' | 'iterations' | 'quota' | 'echec-preprod' | 'echec-deploiement' | 'bug-trouve' | 'conflit';
+type MotCle = 'echec-spec' | 'echec-design' | 'iterations' | 'quota' | 'echec-preprod' | 'echec-deploiement' | 'bug-trouve' | 'conflit' | 'branche-bouge';
 
 /** Commit simulé : sept chiffres, lisibles comme un hash court. */
 const commitSimule = (n: number) => `5${String(n).padStart(6, '0')}`;
@@ -48,6 +50,7 @@ export class Simulation {
   private pourcentageQuota = 12;
   /** Branche principale simulée de chaque projet : le dernier commit livré en prod. */
   private readonly principales = new Map<number, string>();
+  private reconstructions = 1;
 
   constructor(private readonly options: OptionsSimulation) {}
 
@@ -88,20 +91,21 @@ export class Simulation {
       return [{ apres: d, corps: { type: 'ECHEC', motif: 'Les tests échouent sur la version assemblée (simulation).' } }];
     }
     const parId = new Map(tickets.map((t) => [t.id, t]));
-    const ecartes = livraison.tickets
+    const ecartes = ticketsAAssembler(livraison)
       .filter((t) => {
         const ticket = parId.get(t.ticketId);
         return ticket !== undefined && this.consommer(ticket, 'conflit');
       })
       .map((t) => ({ ticket: t.ticketId, motif: 'Conflit avec la branche principale ou un ticket assemblé avant lui (simulation).', fichiers: ['src/app.ts'] }));
-    const inclus = livraison.tickets.map((t) => t.ticketId).filter((id) => !ecartes.some((e) => e.ticket === id));
+    const inclus = ticketsAAssembler(livraison).map((t) => t.ticketId).filter((id) => !ecartes.some((e) => e.ticket === id));
     return [
       {
         apres: d,
         corps: {
           type: 'PREPROD_ASSEMBLEE',
           urlPreprod: `https://preprod.exemple.test/projet-${livraison.projetId}`,
-          version: commitSimule(livraison.id),
+          // Une reconstruction donne une nouvelle version : la base change.
+          version: livraison.numero === null ? commitSimule(livraison.id) : commitSimule(livraison.id * 1000 + this.reconstructions++),
           base: this.principale(livraison.projetId),
           inclus,
           ecartes,
@@ -113,6 +117,10 @@ export class Simulation {
   /** Avance rapide de la branche principale simulée sur le commit testé, comme le vrai pipeline. */
   private etapesLivraison({ livraison, tickets }: DemandeLivraison): Etape[] {
     const d = this.options.delaiMs;
+    if (tickets.some((t) => this.consommer(t, 'branche-bouge'))) {
+      // Un commit arrive sur la branche principale hors du kanban : le pipeline refuse l'avance rapide.
+      this.principales.set(livraison.projetId, commitSimule(900000 + livraison.id));
+    }
     const principale = this.principale(livraison.projetId);
     if (principale !== livraison.version && principale !== livraison.base) {
       return [{ apres: d, corps: { type: 'ECHEC', motif: 'La branche principale a bougé depuis l’assemblage (simulation).' } }];

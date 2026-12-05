@@ -308,6 +308,8 @@ Chaque question porte un choix par défaut, retenu pour avancer tant que la rép
   13. Le glisser déposer vers Déploiement en prod est refusé avec « Ce projet livre en prod par paquet : ouvrez le panneau Préprod et utilisez Livrer en prod. ».
   14. Un bouton « Préprod » par projet basculé dans l'en tête (celui du projet filtré, ou un par projet sans filtre), et « Voir la livraison » sur les cartes En test et sur les cartes bloquées en déploiement.
   15. La migration 011 reconstruit aussi la table des tickets : la cause de blocage conflit, produite depuis le 22 novembre par un conflit en préprod, était refusée par la base. Les numéros de tickets supprimés ne sont pas réattribués.
+  16. (5 décembre 2026, décision d'Anne) Si la branche principale bouge entre le clic sur Livrer en prod et le pipeline, Relancer la livraison reconstruit d'abord la préprod avec les seuls tickets livrés, sur la nouvelle branche principale. Les tickets restent en Déploiement en prod, bloqués. La nouvelle version s'affiche dans le panneau Préprod et ne part en prod qu'après « Livrer la nouvelle version » puis « Oui, livrer en prod ». Le kanban le reconnaît au motif du pipeline, ou en lisant la branche principale. Si la reconstruction écarte un ticket livré, l'ancienne version reste et la livraison reste en échec, avec le ticket et les fichiers en cause.
+  17. (5 décembre 2026, confirmé) Les pipelines ne relancent pas les tests au moment de la prod : le commit livré est exactement celui assemblé, testé et recetté en préprod (on construit une fois, on déploie la même chose). Après la mise en prod, le pipeline vérifie seulement que la prod répond avec ce commit.
 
 - ⚖️ Écarts avec la spec du lot 1, tâche C :
   1. C1 demande de supprimer occupantPreprod. Il est gardé pour les projets non basculés, ignoré pour les projets basculés, et disparaîtra quand les quatre projets auront basculé.
@@ -315,8 +317,7 @@ Chaque question porte un choix par défaut, retenu pour avancer tant que la rép
   3. Optivie : le pipeline n'existe que dans la pull request 21 ; la version à deux modes est une pull request posée sur celle ci (orphane-a/optivie#22).
 
 - ❓ Questions ouvertes de la tâche C :
-  1. Si la branche principale bouge entre le clic sur Livrer en prod et le pipeline (quelques secondes), le pipeline refuse la fusion et tous les tickets passent Bloqués. La reprise demande aujourd'hui de reconstruire la préprod (retirer puis remettre un ticket) puis de livrer de nouveau. Faut il un bouton « Reconstruire la préprod » dans le panneau ?
-  2. Les pipelines ne relancent pas les tests au moment de la prod : le commit livré est celui déjà testé en préprod. À confirmer.
+  Aucune pour l'instant : la reprise quand la branche principale bouge (décision 16) et les tests au passage en prod (décision 17) sont tranchées.
 
 **Décisions prises pour la connexion à Claude** 🔌
 
