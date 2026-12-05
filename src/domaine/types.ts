@@ -75,6 +75,14 @@ export interface NoteQa {
 
 export type SaisieNoteQa = Omit<NoteQa, 'id'>;
 
+/**
+ * Place d'un ticket dans la préprod d'un projet à livraisons groupées.
+ * attente : doit entrer dans le prochain assemblage ; incluse : dans la version en ligne ;
+ * hors : retiré par l'utilisatrice ou écarté pour conflit. Null hors préprod ou projet non basculé.
+ */
+export const ETATS_PREPROD = ['attente', 'incluse', 'hors'] as const;
+export type EtatPreprod = (typeof ETATS_PREPROD)[number];
+
 export const SUJETS_COMMENTAIRE = ['general', 'spec', 'design', 'tests'] as const;
 export type SujetCommentaire = (typeof SUJETS_COMMENTAIRE)[number];
 
@@ -131,6 +139,13 @@ export interface Ticket {
   urlPreprod: string | null;
   /** Version publiée en préprod pour ce ticket, reçue avec PREPROD_DEPLOYEE. */
   versionPreprod: string | null;
+  /** Le projet livre en prod par paquet (tâche C) : lu sur le projet, jamais enregistré sur le ticket. */
+  livraisonsGroupees: boolean;
+  etatPreprod: EtatPreprod | null;
+  /** Arrivée dans la préprod du projet : fixe l'ordre d'assemblage. */
+  preprodDepuis: string | null;
+  /** Version de préprod sur laquelle le dernier résultat de recette a été noté. */
+  versionRecette: string | null;
   /** Note libre de la recette en cours, gardée en brouillon tant que la décision n'est pas prise. */
   brouillonQa: string;
   /** Historique des recettes, de la plus ancienne à la plus récente. */
@@ -160,14 +175,20 @@ export const evenementSchema = z.discriminatedUnion('type', [
     scenarios: z.array(scenarioSaisieSchema),
   }),
   z.object({ type: z.literal('PREPROD_DEPLOYEE'), urlPreprod: z.string(), version: z.string() }),
-  z.object({ type: z.literal('DEPLOYER_PROD'), confirmation: z.boolean() }),
+  // livraison : numéro ajouté par le service quand le projet livre par paquet, jamais par l'interface.
+  z.object({ type: z.literal('DEPLOYER_PROD'), confirmation: z.boolean(), livraison: z.number().int().positive().optional() }),
+  // Livraisons groupées : la préprod du projet change sans changer la colonne du ticket.
+  z.object({ type: z.literal('PREPROD_MISE_A_JOUR'), urlPreprod: z.string(), version: z.string() }),
+  z.object({ type: z.literal('PREPROD_ECARTE'), motif: z.string() }),
+  z.object({ type: z.literal('RETIRER_PREPROD') }),
+  z.object({ type: z.literal('REMETTRE_PREPROD') }),
   // Retour de En test vers En dev après une recette en échec, toujours sur confirmation.
   z.object({ type: z.literal('RENVOYER_EN_DEV'), confirmation: z.boolean() }),
   z.object({ type: z.literal('ETAPE_DEPLOIEMENT'), etapes: etapesDeploiementSchema }),
   z.object({ type: z.literal('DEPLOIEMENT_TERMINE'), version: z.string() }),
   z.object({ type: z.literal('ECHEC'), motif: z.string(), conflit: z.boolean().optional() }),
   z.object({ type: z.literal('QUOTA_ATTEINT'), repriseEstimee: z.string().nullable() }),
-  z.object({ type: z.literal('RELANCER') }),
+  z.object({ type: z.literal('RELANCER'), livraison: z.number().int().positive().optional() }),
   // Relances déclenchées par un commentaire de l'utilisatrice, en conception.
   z.object({ type: z.literal('RETRAVAILLER_SPEC') }),
   z.object({ type: z.literal('RETRAVAILLER_DESIGN') }),
@@ -186,6 +207,10 @@ export const TYPES_EVENEMENT = [
   'DEV_TERMINE',
   'PREPROD_DEPLOYEE',
   'DEPLOYER_PROD',
+  'PREPROD_MISE_A_JOUR',
+  'PREPROD_ECARTE',
+  'RETIRER_PREPROD',
+  'REMETTRE_PREPROD',
   'RENVOYER_EN_DEV',
   'ETAPE_DEPLOIEMENT',
   'DEPLOIEMENT_TERMINE',
