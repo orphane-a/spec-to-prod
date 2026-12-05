@@ -112,6 +112,19 @@ describe('plusieurs tickets en préprod', () => {
     expect((await etat()).raisons).toEqual([]);
   });
 
+  it('une branche au nom refusé est écartée d’avance, sans faire échouer l’assemblage des autres', async () => {
+    const a = await devTermine('A');
+    const { id: b } = await creerTicket(app, { titre: 'B', nature: 'bug', description: 'x' });
+    await agir(app, b, 'lancer-correction');
+    app.base.prepare("UPDATE tickets SET branche = 'main' WHERE id = ?").run(b);
+    await app.service.recevoir(app.claude.dernierRun().id, { type: 'DEV_TERMINE', controles: TOUT_VERT, scenarios: SCENARIOS });
+    // L'assemblage de A tourne : la demande de B attend, puis B est écarté au moment d'assembler.
+    await assembler();
+    expect(lire(b)).toMatchObject({ colonne: 'dev', blocage: { cause: 'conflit' } });
+    expect(lire(b).blocage!.motif).toContain('nom refusé');
+    expect(app.deploiement.derniereLivraison().livraison.tickets.map((t) => t.ticketId)).toEqual([a]);
+  });
+
   it('les résultats de recette sont gardés quand la préprod change, et la carte le signale', async () => {
     const a = await devTermine('A');
     await assembler();

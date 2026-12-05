@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   avertissements,
+  brancheValide,
   membresPreprod,
   memeVersion,
   notesDeVersion,
@@ -251,4 +252,11 @@ describe('machine à états d’un projet à livraisons groupées', () => {
     const r = transition(avant, { type: 'RENVOYER_EN_DEV', confirmation: true }, 'utilisatrice', CTX);
     expect(r.ok && r.ticket).toMatchObject({ colonne: 'dev', etatPreprod: null });
   });
+});
+
+describe('noms de branche acceptés par les pipelines', () => {
+  it.each(['claude/12-fiche-personnage', 'feature/OPT-037', 'claude/demo_v1.2'])('accepte %s', (nom) => expect(brancheValide(nom)).toBe(true));
+  it.each(['main', 'master', 'preprod', 'livraison/preprod', '-x', 'a..b', 'a b', 'a/', 'a//b', 'x.lock', '$(id)', 'a;b', ''])('refuse %s', (nom) =>
+    expect(brancheValide(nom)).toBe(false),
+  );
 });

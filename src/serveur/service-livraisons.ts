@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   avertissements,
+  brancheValide,
   membresPreprod,
   memeVersion,
   notesDeVersion,
@@ -66,6 +67,12 @@ export class ServiceLivraisons implements CrochetLivraisons {
       return;
     }
     this.depots.projets.noterAssemblageDemande(projetId, false);
+    // Une branche au nom refusé ferait échouer tout l'assemblage : son ticket est écarté d'avance.
+    for (const ticket of membresPreprod(this.depots.tickets.lister(), projetId)) {
+      if (ticket.branche !== null && brancheValide(ticket.branche)) continue;
+      const evenement = evenementPourTicket(ticket, false, `La branche « ${ticket.branche ?? 'aucune'} » ne peut pas être assemblée : nom refusé par le pipeline.`, null);
+      if (evenement) await this.appliquerSansEchouer(ticket.id, evenement);
+    }
     const membres = membresPreprod(this.depots.tickets.lister(), projetId);
     // Préprod vide et rien en ligne : rien à reconstruire.
     if (membres.length === 0 && !this.depots.livraisons.enLigne(projetId)) {
@@ -311,18 +318,19 @@ function versEvenementLivraison(e: EvenementPipelineLivraison): EvenementLivrais
 }
 
 /** Ce que la nouvelle version de la préprod change pour un ticket, selon où il en est. */
-function evenementPourTicket(ticket: Ticket, inclus: boolean, motif: string | null, livraison: Livraison): Evenement | null {
+function evenementPourTicket(ticket: Ticket, inclus: boolean, motif: string | null, livraison: Livraison | null): Evenement | null {
   const enAttenteDev = ticket.colonne === 'dev' && ticket.runEnCours === 'preprod' && ticket.etatPreprod === 'attente';
   const enTest = ticket.colonne === 'test' && (ticket.etatPreprod === 'attente' || ticket.etatPreprod === 'incluse');
-  const url = livraison.urlPreprod!;
-  const version = (livraison.version ?? '').slice(0, 7);
-  if (inclus) {
+  if (inclus && livraison) {
+    const url = livraison.urlPreprod!;
+    const version = (livraison.version ?? '').slice(0, 7);
     if (enAttenteDev) return { type: 'PREPROD_DEPLOYEE', urlPreprod: url, version };
     if (enTest) return { type: 'PREPROD_MISE_A_JOUR', urlPreprod: url, version };
     return null;
   }
   const raison = motif ?? 'Conflit avec la branche principale ou un autre ticket.';
-  if (enAttenteDev) return { type: 'ECHEC', motif: `Écarté de la préprod : ${raison} Relancez le une fois l’autre ticket livré, Claude remettra sa branche à jour.`, conflit: true };
+  const suite = /^Conflit avec #/.test(raison) ? 'Relancez le une fois l’autre ticket livré : Claude remettra sa branche à jour.' : 'Relancez le : Claude remettra sa branche à jour.';
+  if (enAttenteDev) return { type: 'ECHEC', motif: `Écarté de la préprod : ${raison} ${suite}`, conflit: true };
   if (enTest) return { type: 'PREPROD_ECARTE', motif: raison };
   return null;
 }

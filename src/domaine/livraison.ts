@@ -221,8 +221,13 @@ export function prochainNumero(livraisons: readonly { numero: number | null }[])
   return livraisons.reduce((max, l) => Math.max(max, l.numero ?? 0), 0) + 1;
 }
 
-/** Nom de branche accepté par les pipelines : le même contrôle des deux côtés. */
-export const MOTIF_BRANCHE = /^claude\/[a-z0-9][a-z0-9-]*$/;
+/** Branches qu’un ticket ne peut pas apporter : le même contrôle dans taches-cloud/pipeline.mjs. */
+export const BRANCHES_RESERVEES = ['main', 'master', 'preprod', 'livraison/preprod'];
+
+/** Nom de branche de ticket (claude/12-titre, feature/OPT-012…) : ni espace, ni « .. », ni option git, ni branche réservée. */
+export function brancheValide(nom: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(nom) && !/\.\.|\/\/|\/$|\.lock$/.test(nom) && !BRANCHES_RESERVEES.includes(nom);
+}
 
 /** Événements qu'un pipeline peut envoyer pour une livraison : ils valident aussi le webhook. */
 export const evenementPipelineLivraisonSchema = z.discriminatedUnion('type', [
