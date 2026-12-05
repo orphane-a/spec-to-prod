@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   avertissements,
+  brancheABouge,
   brancheValide,
+  MOTIF_PREPROD_RECONSTRUITE,
   membresPreprod,
   memeVersion,
   notesDeVersion,
   prochainNumero,
   raisonsDeRefus,
   recetteSurAncienneVersion,
+  ticketsAAssembler,
   transitionLivraison,
   type EvenementLivraison,
   type Livraison,
@@ -55,6 +58,7 @@ const EVENEMENTS: Record<EvenementLivraison['type'], EvenementLivraison> = {
   DEPLOIEMENT_TERMINE: { type: 'DEPLOIEMENT_TERMINE', version: 'abc1234' },
   ECHEC: { type: 'ECHEC', motif: 'Le serveur ne répond pas.' },
   RELANCER: { type: 'RELANCER' },
+  REASSEMBLER: { type: 'REASSEMBLER' },
 };
 
 const PERMIS: Record<EvenementLivraison['type'], StatutLivraison[]> = {
@@ -65,6 +69,7 @@ const PERMIS: Record<EvenementLivraison['type'], StatutLivraison[]> = {
   DEPLOIEMENT_TERMINE: ['prod'],
   ECHEC: ['assemblage', 'prod'],
   RELANCER: ['echec_prod'],
+  REASSEMBLER: ['echec_prod'],
 };
 
 describe('statuts d’une livraison', () => {
@@ -108,6 +113,73 @@ describe('statuts d’une livraison', () => {
   it('un échec d’assemblage et un échec de prod ne mènent pas au même statut', () => {
     expect(transitionLivraison(livraison(), EVENEMENTS.ECHEC, MAINTENANT)).toMatchObject({ livraison: { statut: 'echec_assemblage' } });
     expect(transitionLivraison(livraison({ statut: 'prod' }), EVENEMENTS.ECHEC, MAINTENANT)).toMatchObject({ livraison: { statut: 'echec_prod', motifEchec: 'Le serveur ne répond pas.' } });
+  });
+});
+
+describe('relance après un mouvement de la branche principale', () => {
+  const enEchec = (partiel: Partial<Livraison> = {}) =>
+    livraison({
+      numero: 4,
+      statut: 'echec_prod',
+      version: 'abc1234def',
+      base: 'fff0000aaa',
+      urlPreprod: 'https://preprod.exemple.fr',
+      motifEchec: 'Le pipeline prod a échoué. La branche main a bougé depuis l’assemblage (elle est sur 9998887) : rien n’est fusionné.',
+      tickets: [
+        { ticketId: 12, ordre: 1, titre: 'Fiche', nature: 'fonctionnalite', branche: 'claude/12-fiche', inclus: true, motif: null },
+        { ticketId: 13, ordre: 2, titre: 'Page blanche', nature: 'bug', branche: 'claude/13-page', inclus: false, motif: 'Conflit.' },
+        { ticketId: 14, ordre: 3, titre: 'Menu', nature: 'bug', branche: 'claude/14-menu', inclus: true, motif: null },
+      ],
+      ...partiel,
+    });
+
+  const reassemblee = () => {
+    const r = transitionLivraison(enEchec(), { type: 'REASSEMBLER' }, MAINTENANT);
+    if (!r.ok) throw new Error(r.message);
+    return r.livraison;
+  };
+
+  it('reconnaît le motif d’une branche principale qui a bougé', () => {
+    expect(brancheABouge(enEchec().motifEchec)).toBe(true);
+    expect(brancheABouge('La branche principale a bougé depuis l’assemblage (simulation).')).toBe(true);
+    expect(brancheABouge('Le serveur ne répond pas.')).toBe(false);
+    expect(brancheABouge(null)).toBe(false);
+  });
+
+  it('réassembler garde le numéro, la version et la base, et ne réassemble que les tickets livrés', () => {
+    expect(reassemblee()).toMatchObject({ statut: 'assemblage', numero: 4, version: 'abc1234def', base: 'fff0000aaa', motifEchec: null, etapes: null });
+    expect(ticketsAAssembler(enEchec()).map((t) => t.ticketId)).toEqual([12, 14]);
+    expect(ticketsAAssembler(livraison()).map((t) => t.ticketId)).toEqual([12, 13]);
+  });
+
+  it('la préprod reconstruite attend un nouveau clic : la livraison reste en échec, avec la nouvelle version', () => {
+    const r = transitionLivraison(reassemblee(), { ...assemblee, version: '1112223334', base: '9998887776', inclus: [12, 14], ecartes: [] }, MAINTENANT);
+    expect(r.ok && r.livraison).toMatchObject({ statut: 'echec_prod', numero: 4, version: '1112223334', base: '9998887776' });
+    expect(r.ok && r.livraison.motifEchec).toBe(
+      `${MOTIF_PREPROD_RECONSTRUITE} Nouvelle version 1112223 : vérifiez la préprod, puis relancez la livraison pour l’envoyer en prod.`,
+    );
+    expect(r.ok && r.livraison.tickets.find((t) => t.ticketId === 13)).toMatchObject({ inclus: false, motif: 'Conflit.' });
+    expect(r.ok && brancheABouge(r.livraison.motifEchec)).toBe(false);
+  });
+
+  it('un ticket livré écarté par la reconstruction garde l’ancienne version et la livraison en échec', () => {
+    const r = transitionLivraison(
+      reassemblee(),
+      { ...assemblee, version: '1112223334', base: '9998887776', inclus: [12], ecartes: [{ ticket: 14, motif: 'Conflit avec la branche principale.', fichiers: ['src/menu.ts'] }] },
+      MAINTENANT,
+    );
+    expect(r.ok && r.livraison).toMatchObject({ statut: 'echec_prod', version: 'abc1234def', base: 'fff0000aaa' });
+    expect(r.ok && r.livraison.motifEchec).toContain('#14');
+    expect(r.ok && r.livraison.motifEchec).toContain('src/menu.ts');
+    expect(r.ok && r.livraison.tickets.find((t) => t.ticketId === 14)).toMatchObject({ inclus: true });
+    // Le compte rendu porte sur les seuls tickets livrés.
+    expect(transitionLivraison(reassemblee(), { ...assemblee, inclus: [12, 13, 14], ecartes: [] }, MAINTENANT).ok).toBe(false);
+  });
+
+  it('une reconstruction en échec laisse la livraison en échec de mise en prod', () => {
+    const r = transitionLivraison(reassemblee(), { type: 'ECHEC', motif: 'Les tests échouent.' }, MAINTENANT);
+    expect(r.ok && r.livraison).toMatchObject({ statut: 'echec_prod', version: 'abc1234def', base: 'fff0000aaa' });
+    expect(r.ok && r.livraison.motifEchec).toContain('Les tests échouent.');
   });
 });
 

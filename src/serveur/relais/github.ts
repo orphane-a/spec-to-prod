@@ -1,3 +1,4 @@
+import { ticketsAAssembler } from '../../domaine/livraison';
 import type { Projet } from '../base/depots';
 import type { DemandeLivraison, DemandeRun, ExecuteurPipeline, ReponseLancement } from './executeur';
 import { SOURCES } from './webhooks';
@@ -32,12 +33,13 @@ export function entreesPipeline({ run, ticket }: DemandeRun, urlRelais: string):
 }
 
 /**
- * Entrées d'une livraison groupée. En préprod : tous les tickets demandés, dans l'ordre d'assemblage.
+ * Entrées d'une livraison groupée. En préprod : tous les tickets demandés, dans l'ordre d'assemblage
+ * (seulement les tickets livrés quand une livraison refusée est reconstruite).
  * En prod : les tickets inclus, le numéro de livraison, le commit testé (version) et la base de l'assemblage.
  */
 export function entreesLivraison({ run, livraison }: DemandeLivraison, urlRelais: string): Record<string, string> {
   const prod = run.type === 'deploiement';
-  const tickets = livraison.tickets.filter((t) => !prod || t.inclus).map((t) => ({ id: t.ticketId, branche: t.branche }));
+  const tickets = (prod ? livraison.tickets.filter((t) => t.inclus) : ticketsAAssembler(livraison)).map((t) => ({ id: t.ticketId, branche: t.branche }));
   return {
     environnement: prod ? 'prod' : 'preprod',
     tickets: JSON.stringify(tickets),
